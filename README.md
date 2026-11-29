@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.1.0` / `Build 810`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.0` / `Build 820`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.1.0.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.0.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -9,25 +9,25 @@
 
 ## In-Game Panel Screenshots
 
-### 1. Missed-Approach `Load?` Continuity & Active Hold Preservation
+### 1. Green Active COM Frequency, Station Facility Name & RAIM Auto-`MAPt` / FPL ETA (`v2.2.0`)
+The active transmitting COM frequency renders in authentic Garmin green (`#00ff00`) with the tuned station's identifier and type (`KPAE TWR`, `KAWO CTAF`, `KPAE ATIS`, `EMERG`) displayed in green directly beneath it on both PFD and MFD. On `Aux – GPS Status`, **RAIM Prediction** automatically populates the loaded approach's **Missed Approach Point (`RW16R`)** and live flight-plan **ETA (`00:14 UTC`)**.
+
+![Green Active COM, Facility Name, and RAIM Auto MAPt on Aux GPS Status](docs/screenshots/issues/v220-green-com-and-raim-mapt.png)
+
+### 2. Missed-Approach `Load?` Continuity & Active Hold Preservation
 Load a new approach (`PROC → Select Approach → Load?`) while flying inbound to or holding at the final missed-approach fix without dropping the active leg, disturbing LNAV, or triggering a course jump.
 
 ![Missed-Approach Load Continuity on MFD](docs/screenshots/g1000-mfd-missed-approach-load.png)
 
-### 2. MFD `Wide` / `Narrow` Flight Plan View & `CUM` / `Leg-Leg` Totals
+### 3. MFD `Wide` / `Narrow` Flight Plan View & `CUM` / `Leg-Leg` Totals
 Switch between `Narrow` and `Wide` FPL display (`View` softkey) to view live `DTK`, `DIS` / `CUM DIS`, `ALT`, `FUEL REM`, `ETE` / `CUM ETE`, `ETA`, and `BRG` alongside the moving map inset.
 
 ![MFD Wide Flight Plan View](docs/screenshots/g1000-mfd-wide-fpl-view.png)
 
-### 3. Counter-Clockwise Small FMS Knob 4-Tab Waypoint Submenu
+### 4. Counter-Clockwise Small FMS Knob 4-Tab Waypoint Submenu
 Turning the small FMS knob counter-clockwise on any waypoint input opens the real-world 4-tab selection submenu (**Flight Plan**, **Nearest**, **Recent**, **User**).
 
 ![CCW Small FMS Knob Waypoint Submenu](docs/screenshots/g1000-mfd-ccw-waypoint-submenu.png)
-
-### 4. `Aux – GPS Status` Page (Constellation Skyview, WAAS & RAIM)
-Live North-Up satellite skyview, `GPS1`/`GPS2` receiver toggle, WAAS SBAS PRNs (`131`, `135`, `138`) with differential `D` bars, EPU/HDOP/HFOM/VFOM telemetry, interactive **RAIM Prediction**, and live 3rd-party / native GPS failure reporting.
-
-![Aux GPS Status Page](docs/screenshots/g1000-mfd-aux-gps-status.png)
 
 ### 5. `Aux – System Status` Page (21 G1000 LRUs & Dynamic Airframe Info)
 Displays live operational status for all 21 G1000 LRUs (`COM1/2`, `GDC1`, `GDL69`, `GDU1/2`, `GEA1`, `GIA1/2`, `GMA1`, `GMU1`, `GPS1/2`, `GRS1`, `GS1/2`, `GSA` servos, `GTS800`, `GTX1`), dynamic airframe identification, software versions, and active navigation database cycle.
@@ -46,18 +46,26 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.1.0` (`Build 810`)
+## Release Notes — `v2.2.0` (`Build 820`)
 
-### What's New in `v2.1.0`
-- **Aircraft `Engine` Softkey Delegation (#1)**: Custom MFD pages (`Aux – GPS Status`, `Aux – System Status`, `WPT – Airport Information`, `FPL – Flight Plan Catalog`, `WPT – User WPT Information`, and MFD Reversionary root) now dynamically delegate the **`Engine`** softkey to the aircraft's live root menu `Engine` handler (`navmap-root` / `systemsetup-root` / `fpln-menu`), so aircraft with dedicated **`EIS – Engine`** pages (such as COWS DA40/DA42) open them properly.
-- **3rd-Party & Native GPS Failure Detection (#2)**: `Aux – GPS Status` and `Aux – System Status` now live-monitor COWS DA40/DA42 GPS circuit breakers (`L:CB_GP1` / `L:CB_GP2`), native MSFS **`PARTIAL PANEL GPS`** failures, and Working Title **`avionicscomputer_state_1` / `avionicscomputer_state_2`** (`GIA1` / `GIA2`) bus states — displaying **`NO SOLUTION`**, **`GPS1/GPS2 FAIL`** skyview & zeroed signal bars, automatic `Active GPS` failover (`GPS1 → GPS2 → NONE`), and red **`✕`** LRU status.
-- **Double-Column EIS Responsive Layout (#3)**: Replaced hardcoded `876px` / fixed-column pixel layouts on `Aux – GPS Status`, `Aux – System Status`, and MFD Wide FPL with fluid fractional grids, dynamic container/EIS width measurement, compact typography below `800px`, and dynamically scaled SVGs so aircraft with wider double-column EIS strips (such as FSReborn FSR500, Baron G58, and DA62) fit cleanly inside `1024×768` with zero horizontal clipping. Also added airframe identification for **Diamond DA42** and **Piper M500 / FSR500**.
+### What's New in `v2.2.0`
+- **RAIM Prediction Auto-Defaults to Loaded Approach `MAPt` & Live FPL ETA**:
+  - When an approach is loaded in the active flight plan, `Aux – GPS Status → RAIM Prediction` now automatically populates **Waypoint** with the approach's **Missed Approach Point (`MAPt`)** (instead of the destination aerodrome) and dynamically computes **ARV Time** and **ARV Date** from the active flight plan's remaining leg distance and groundspeed (with UTC midnight rollover).
+  - Manual pilot edits to Waypoint, ARV Time, or ARV Date are preserved, and `MENU → Reset to FPL MAPt / ETA` snaps back to live flight-plan values at any time.
+- **Green Active COM Frequency & Green Station Facility Name (PFD & MFD)**:
+  - The currently transmitting active COM frequency (`COM1` or `COM2`) renders in authentic **Garmin green (`#00ff00`)** on both PFD and MFD, following active TX selection on the audio panel.
+  - The tuned station's **facility identifier and type** (e.g., `KPAE TWR`, `KAWO CTAF`, `KPAE ATIS`, `EMERG` on `121.500`) is shown in **green** directly underneath the active COM frequency inside the top-right COM header without overlapping any MFD page or PFD instrument (automatically deferring to 3rd-party aircraft that draw their own COM ident).
+
+### Recent Fixes (`v2.1.0`)
+- **Aircraft `Engine` Softkey Delegation (#1)**: Custom MFD pages (`Aux – GPS Status`, `Aux – System Status`, `WPT – Airport Information`, `FPL – Flight Plan Catalog`, `WPT – User WPT Information`, and MFD Reversionary root) delegate the **`Engine`** softkey to the aircraft's live root menu `Engine` handler so aircraft with dedicated **`EIS – Engine`** pages (e.g., COWS DA40/DA42) open them properly.
+- **3rd-Party & Native GPS Failure Detection (#2)**: `Aux – GPS Status` and `Aux – System Status` monitor COWS DA40/DA42 GPS circuit breakers (`L:CB_GP1` / `L:CB_GP2`), MSFS **`PARTIAL PANEL GPS`**, and Working Title **`avionicscomputer_state_1` / `avionicscomputer_state_2`** (`GIA1` / `GIA2`) bus states — showing **`NO SOLUTION`**, **`GPS1/GPS2 FAIL`**, zeroed bars, `Active GPS` failover (`GPS1 → GPS2 → NONE`), and red **`✕`** LRU status.
+- **Double-Column EIS Responsive Layout (#3)**: Fluid fractional grids, dynamic container/EIS width measurement, compact typography below `800px`, and dynamically scaled SVGs so double-column EIS aircraft (e.g., FSReborn FSR500, Baron G58, DA62) fit cleanly inside `1024×768` with zero horizontal clipping.
 
 ### Core Real-World G1000 NXi Avionics Fixes Included
 - **Missed-Approach `Load?` Continuity**: `PROC → Select Approach → Load?` while inbound to or holding at the final missed-approach fix preserves the active missed leg and hold with zero LNAV jump or bank transient.
 - **CCW Small FMS Knob 4-Tab Waypoint Submenu**: Instant access to `Flight Plan`, `Nearest`, `Recent`, and `User` waypoints on every ident input field.
 - **MFD `Wide` / `Narrow` FPL View + `CUM` / `Leg-Leg`**: Full `FUEL REM`, `ETE`, `ETA`, and `BRG` columns via the `View` softkey.
-- **`Aux – GPS Status` & `Aux – System Status`**: Restores both missing MFD AUX pages with live telemetry, responsive single- & double-column EIS layout, and LRU/GPS failure reporting.
+- **`Aux – GPS Status` & `Aux – System Status`**: Restores both missing MFD AUX pages with live telemetry, responsive single- & double-column EIS layout, auto-MAPt RAIM prediction, and LRU/GPS failure reporting.
 - **Approach `ALT` Outer Knob Snapping** (*Garmin Pilot's Guide* p. 49): Snaps smoothly through published approach stepdown altitudes and minimums.
 - **Seamless ILS/LOC Automatic `GPS → LOC` (`Nav-to-Nav`) + `GS` Capture** (*Pilot's Guide* pp. 352, 360–363): Fixes cases where stock WTG1000 failed to auto-switch CDI from GPS to LOC or missed glideslope capture on localizer intercept.
 - **36-Component Avionics Failure Engine (`Garmin 190-02177-00`) & Manual `DISPLAY BACKUP` Reversionary Mode**: Full cascading LRU dependency graph, subtle non-Red-X pitot/static blockages, and authentic manual **`DISPLAY BACKUP`** native PFD-on-MFD Reversionary Display.
@@ -98,7 +106,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.1.0.zip` from GitHub Releases and extract it.
+2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.0.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -112,12 +120,12 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.1.0\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.0\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).
-2. On the MFD, press **`FPL`** and confirm the **`View`** and **`ATK OFS`** softkeys are active along the bottom bezel.
-3. Rotate the **Large FMS Knob** to the **`AUX`** page group and rotate the **Small FMS Knob** to verify **`Aux – GPS Status`** and **`Aux – System Status`** appear and fit cleanly beside your aircraft's EIS strip.
+2. Confirm your active transmitting COM frequency and station facility name appear in **green** in the top-right COM header on both PFD and MFD.
+3. Rotate the **Large FMS Knob** to the **`AUX`** page group and rotate the **Small FMS Knob** to verify **`Aux – GPS Status`** (with auto-MAPt & FPL ETA RAIM Prediction) and **`Aux – System Status`** appear and fit cleanly beside your aircraft's EIS strip.
 
 ### Uninstalling
 1. Close MSFS.
