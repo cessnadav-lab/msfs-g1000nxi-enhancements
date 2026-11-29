@@ -6878,6 +6878,15 @@
     }
 
     function activateMediumPageSelectEntries(pageSelectMenuSys) {
+        if (pageSelectMenuSys && typeof pageSelectMenuSys.attachPageSelectView === 'function' && !pageSelectMenuSys._wtAttachWrapped) {
+            pageSelectMenuSys._wtAttachWrapped = true;
+            const origAttach = pageSelectMenuSys.attachPageSelectView.bind(pageSelectMenuSys);
+            pageSelectMenuSys.attachPageSelectView = function () {
+                const res = origAttach.apply(this, arguments);
+                applyPageSelectCatalogAndPages(pageSelectMenuSys);
+                return res;
+            };
+        }
         applyPageSelectCatalogAndPages(pageSelectMenuSys);
         Promise.resolve().then(function () { applyPageSelectCatalogAndPages(pageSelectMenuSys); });
         if (typeof setTimeout === 'function') {
@@ -7445,6 +7454,15 @@
         } catch (e) {}
     }
 
+    function isWtg1000V2Runtime() {
+        try {
+            if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+                return Boolean(document.querySelector('script[src*="wtg1000v2" i]'));
+            }
+        } catch (e) {}
+        return false;
+    }
+
     function installIlsNavToNavFix(binder) {
         try {
             // 1. Track manual CDI switches (PFD CDI softkey / hardware GPS-NAV toggle) + FMA telemetry on MFD
@@ -7478,6 +7496,11 @@
                         safeSetSimVar('L:WTG1000_CDI_SRC', 'Number', code);
                     });
                 }
+            }
+
+            // MSFS 2024 WTG1000v2 natively uses NavToNavManager2; leave v2 nav/gs directors and NavToNavManager2 untouched
+            if (isWtg1000V2Runtime()) {
+                return;
             }
 
             // 2. Patch APNavDirector & APGSDirector so ConsumerValue 1-frame 0 MHz handoff & subscription races never drop LOC/GS
@@ -9194,12 +9217,20 @@
             }
         };
 
-        fetchTextFileViaXhr('/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.css', function (cssText) {
+        const isV2 = isWtg1000V2Runtime();
+        const pfdCssUrl = isV2
+            ? '/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/PFD.css'
+            : '/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.css';
+        const pfdJsUrl = isV2
+            ? '/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/pfd.js'
+            : '/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.js';
+
+        fetchTextFileViaXhr(pfdCssUrl, function (cssText) {
             if (!cssText) {
                 finishAll(false);
                 return;
             }
-            fetchTextFileViaXhr('/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.js', function (jsText) {
+            fetchTextFileViaXhr(pfdJsUrl, function (jsText) {
                 if (!jsText) {
                     finishAll(false);
                     return;

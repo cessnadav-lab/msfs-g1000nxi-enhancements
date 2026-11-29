@@ -2,8 +2,8 @@
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
 **Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.0.0.zip`  
-**Dependencies:** None (works standalone on every MSFS 2020 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, DA40NG, DA62, SR22, etc.)  
-**Simulator Compatibility:** Microsoft Flight Simulator 2020 (SU15+ / Working Title G1000 NXi) — zero Official files modified.
+**Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, DA40NG, DA62, SR22, etc.)  
+**Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
 ---
 
@@ -71,26 +71,28 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 You do **not** need any installer executable to install this mod. It is a standard MSFS 2020 Community add-on package.
 
-### Step 1 — Locate Your MSFS 2020 `Community` Folder
-Choose the path matching your MSFS 2020 edition:
+### Step 1 — Locate Your MSFS `Community` Folder (MSFS 2020 or MSFS 2024)
+Choose the path matching your simulator and edition:
 
-- **Steam Edition (Default):**
+- **MSFS 2020 — Steam Edition (Default):**
   ```text
   %APPDATA%\Microsoft Flight Simulator\Packages\Community
   ```
-  *(Typically `C:\Users\<YourName>\AppData\Roaming\Microsoft Flight Simulator\Packages\Community`)*
-
-- **Microsoft Store / Xbox Game Pass Edition (Default):**
+- **MSFS 2020 — Microsoft Store / Xbox Game Pass (Default):**
   ```text
   %LOCALAPPDATA%\Packages\Microsoft.FlightSimulator_8wekyb3d8bbwe\LocalCache\Packages\Community
   ```
+- **MSFS 2024 — Steam Edition (Default):**
+  ```text
+  %APPDATA%\Microsoft Flight Simulator 2024\Packages\Community
+  ```
+- **MSFS 2024 — Microsoft Store / Xbox Game Pass (Default):**
+  ```text
+  %LOCALAPPDATA%\Packages\Microsoft.Limitless_8wekyb3d8bbwe\LocalCache\Packages\Community
+  ```
 
 - **Custom Install Location (If You Moved Packages to Another Drive):**
-  Open `UserCfg.opt` in Notepad:
-  - Steam: `%APPDATA%\Microsoft Flight Simulator\UserCfg.opt`
-  - MS Store: `%LOCALAPPDATA%\Packages\Microsoft.FlightSimulator_8wekyb3d8bbwe\LocalCache\UserCfg.opt`
-
-  Scroll to the very last line:
+  Open `UserCfg.opt` in Notepad (located in the parent folder of `Packages` above) and scroll to the very last line:
   ```text
   InstalledPackagesPath "D:\MSFS\Packages"
   ```
