@@ -1,6 +1,6 @@
 /**
  * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
- * Version: 2.2.0 (Build 820)
+ * Version: 2.2.1 (Build 821)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
  * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
@@ -20,7 +20,7 @@
 
     const shouldInstallG1000Enhancements = !window.__WTG1000_NXI_ENHANCEMENTS_VER__;
     if (shouldInstallG1000Enhancements) {
-        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 820;
+        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 821;
     }
 
     // =========================================================================
@@ -10451,9 +10451,32 @@
 
 
     // =========================================================================
-    // 10. Garmin G1000 NXi Green Active COM Frequency & Active COM Facility Name
+    // 10. Garmin G1000 NXi Green Active COM Frequency & Separate COM Facility ID Box
     // =========================================================================
     let navComEnhancementsInstalled = false;
+
+    const COM_TYPE_DISPLAY_MAP = {
+        TWR: 'TOWER',
+        TOWER: 'TOWER',
+        GND: 'GROUND',
+        GROUND: 'GROUND',
+        APP: 'APPROACH',
+        APPROACH: 'APPROACH',
+        DEP: 'DEPARTURE',
+        DEPARTURE: 'DEPARTURE',
+        CTR: 'CENTER',
+        CENTER: 'CENTER',
+        CLR: 'CLEARANCE',
+        CLNC: 'CLEARANCE',
+        CLEARANCE: 'CLEARANCE',
+        ATIS: 'ATIS',
+        AWOS: 'AWOS',
+        ASOS: 'ASOS',
+        CTAF: 'CTAF',
+        UNICOM: 'UNICOM',
+        MULTICOM: 'MULTICOM',
+        FSS: 'FSS'
+    };
 
     function formatComFacilityLabel(idx) {
         try {
@@ -10464,22 +10487,23 @@
             const rawName = String(SimVar.GetSimVarValue('COM ACTIVE FREQ NAME:' + idx, 'string') || '').trim();
             const isJunk = function (s) { return !s || /^(COM|ACTIVE|NONE|UNKNOWN|OFF|UNICOM\s*0)$/i.test(s); };
             const id = isJunk(rawIdent) ? '' : rawIdent.toUpperCase();
-            const ty = isJunk(rawType) ? '' : rawType.toUpperCase();
+            const tyRaw = isJunk(rawType) ? '' : rawType.toUpperCase();
+            const ty = COM_TYPE_DISPLAY_MAP[tyRaw] || tyRaw;
             const nm = isJunk(rawName) ? '' : rawName.toUpperCase();
             if (id && ty) {
-                return (id + ' ' + ty).substr(0, 16);
+                return (id + ' ' + ty).substr(0, 22);
             }
             if (id) {
-                return id.substr(0, 16);
+                return id.substr(0, 22);
             }
             if (nm && ty) {
-                return (nm.substr(0, 10) + ' ' + ty).substr(0, 16);
+                return (nm.substr(0, 12) + ' ' + ty).substr(0, 22);
             }
             if (nm) {
-                return nm.substr(0, 16);
+                return nm.substr(0, 22);
             }
             if (Math.abs(freqMHz - 121.5) < 0.002) {
-                return 'EMERG';
+                return 'EMERGENCY';
             }
         } catch (e) {}
         return '';
@@ -10491,49 +10515,44 @@
         const st = document.createElement('style');
         st.id = 'wt-navcom-green-styles';
         st.textContent = [
-            /* Authentic Garmin G1000 NXi green (#00ff00) on the active transmitting COM frequency */
+            /* Authentic Garmin G1000 NXi green (#00ff00) on the active transmitting COM frequency (full stock 24px size preserved) */
             '.navcom-freqactive.transmit-selected,',
             '#NavComBox #Right .navcom-freqactive.wt-com-tx-active {',
             '  color: #00ff00 !important;',
             '}',
-            /* Compact 3-line layout inside 56px #NavComBox #Right when active COM displays facility name */
-            '#NavComBox #Right.wt-com-has-fac .navcom-frequencies.right {',
-            '  font-size: 21px;',
-            '  line-height: 20px;',
+            /* Square off bottom-left corner of COM header box when the separate COM ID box is attached below */
+            '#NavComBox #Right.wt-com-id-attached {',
+            '  border-bottom-left-radius: 0px !important;',
             '}',
-            '#NavComBox #Right.wt-com-has-fac .navcom-frequencyelement-container {',
-            '  margin-bottom: 0px;',
-            '}',
-            '#NavComBox #Right.wt-com-has-fac .navcom-selector.right {',
-            '  top: 0px;',
-            '  left: 92px;',
-            '  width: 81px;',
+            /* Separate Garmin G1000 NXi COMM Frequency Identification box directly underneath #NavComBox #Right */
+            '#wt-com-id-box {',
+            '  position: absolute;',
+            '  top: 56px;',
+            '  right: 0px;',
+            '  width: 250px;',
             '  height: 22px;',
-            '}',
-            '#NavComBox #Right.wt-com-has-fac .navcom-arrows svg {',
-            '  width: 21px;',
-            '  height: 13px;',
-            '}',
-            '.wt-com-fac-label {',
-            '  display: none;',
+            '  line-height: 21px;',
+            '  background: linear-gradient(to bottom, rgb(16, 20, 32), rgb(6, 8, 14));',
+            '  border-left: 1px solid rgb(100, 100, 100);',
+            '  border-bottom: 1px solid rgb(100, 100, 100);',
+            '  border-bottom-left-radius: 6px;',
+            '  box-sizing: border-box;',
             '  color: #00ff00;',
-            '  font-size: 11.5px;',
-            '  line-height: 12px;',
-            '  font-weight: bold;',
-            '  letter-spacing: 0.3px;',
-            '  padding-left: 1px;',
-            '  margin-top: -1px;',
-            '  margin-bottom: 1px;',
+            '  font-family: Roboto, sans-serif;',
+            '  font-size: 16px;',
+            '  font-weight: normal;',
+            '  letter-spacing: 0.4px;',
+            '  text-align: center;',
+            '  padding: 0 8px;',
             '  white-space: nowrap;',
             '  overflow: hidden;',
             '  text-overflow: ellipsis;',
-            '  max-width: 174px;',
+            '  z-index: 9;',
+            '  pointer-events: none;',
+            '  display: none;',
             '}',
-            '#NavComBox #Right.wt-com-has-fac .navcom-frequencyelement-container.wt-com-row-has-fac .wt-com-fac-label {',
-            '  display: block;',
-            '}',
-            '#NavComBox #Right .navcom-frequencyelement-container.failed-instr .wt-com-fac-label {',
-            '  visibility: hidden;',
+            'wtg1000-mfd #wt-com-id-box {',
+            '  width: 254px;',
             '}'
         ].join('\n');
         document.head.appendChild(st);
@@ -10543,6 +10562,7 @@
         try {
             ensureNavComEnhancementStyles();
             if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+            const navComBox = document.querySelector('#NavComBox');
             const rightBox = document.querySelector('#NavComBox #Right');
             if (!rightBox || typeof rightBox.querySelectorAll !== 'function') return;
 
@@ -10564,12 +10584,9 @@
                 else if (a2 && a2.classList && a2.classList.contains('transmit-selected')) tx2 = true;
             }
 
-            // Detect if a 3rd-party aircraft (e.g. COWS DA40) already renders its own custom COM ident element
-            const hasNativeCustomComIdent = Boolean(
-                rightBox.querySelector && rightBox.querySelector('[class*="com-ident"]:not(.wt-com-fac-label), [class*="com-name"]:not(.wt-com-fac-label), [class*="freq-name"]:not(.wt-com-fac-label)')
-            );
-
-            let anyFacShown = false;
+            // Highlight active transmitting COM frequency in Garmin green (#00ff00)
+            let activeTxIdx = 0;
+            let activeRowFailed = false;
             for (let i = 0; i < 2; i++) {
                 const row = rows[i];
                 const isTx = (i === 0) ? tx1 : tx2;
@@ -10577,30 +10594,63 @@
                 if (actEl && actEl.classList) {
                     actEl.classList.toggle('wt-com-tx-active', isTx);
                 }
-                if (hasNativeCustomComIdent) {
-                    continue;
+                if (isTx && activeTxIdx === 0) {
+                    activeTxIdx = i + 1;
+                    activeRowFailed = Boolean(row.classList && row.classList.contains('failed-instr'));
                 }
-                const contentEl = (row.querySelector && row.querySelector('.navcom-frequencyelement-content')) || row;
-                let lblEl = row.querySelector ? row.querySelector('.wt-com-fac-label') : null;
-                if (!lblEl && contentEl && typeof document.createElement === 'function') {
-                    lblEl = document.createElement('div');
-                    lblEl.className = 'wt-com-fac-label';
-                    contentEl.appendChild(lblEl);
+            }
+
+            // Detect if a 3rd-party aircraft (e.g. COWS DA40) already renders its own custom COM ident box inside #Right
+            const hasNativeCustomComIdent = Boolean(
+                rightBox.querySelector && rightBox.querySelector('[class*="com-ident"]:not(.navcom-ident):not(#wt-com-id-box), [class*="com-name"]:not(#wt-com-id-box), [class*="freq-name"]:not(#wt-com-id-box)')
+            );
+
+            // On MFD, show the separate drop-down box on Reversionary mode & Map pages (NavMapPage / TrafficPage / WeatherRadarPage)
+            // so it never overlaps top-right GroupBoxes on full-height MFD pages (FPL, Aux GPS/System Status, System Setup, WPT, NRST).
+            // On PFD, always show it directly below #NavComBox #Right (above the altimeter tape).
+            let allowSeparateBox = !hasNativeCustomComIdent;
+            if (allowSeparateBox && isMfdContext && !failureRuntime.mfdReversionaryActive) {
+                const curPageKey = (submenuViewService && submenuViewService.openPageKey && typeof submenuViewService.openPageKey.get === 'function')
+                    ? String(submenuViewService.openPageKey.get() || '')
+                    : 'NavMapPage';
+                if (curPageKey && curPageKey !== 'NavMapPage' && curPageKey !== 'TrafficPage' && curPageKey !== 'WeatherRadarPage') {
+                    allowSeparateBox = false;
                 }
-                const facText = isTx ? formatComFacilityLabel(i + 1) : '';
-                if (lblEl) {
-                    if (lblEl.textContent !== facText) {
-                        lblEl.textContent = facText;
+            }
+
+            const mountParent = navComBox || rightBox.parentElement;
+            let idBox = (typeof document.getElementById === 'function') ? document.getElementById('wt-com-id-box') : null;
+            if (!idBox && mountParent && typeof document.createElement === 'function') {
+                idBox = document.createElement('div');
+                idBox.id = 'wt-com-id-box';
+                mountParent.appendChild(idBox);
+            }
+
+            const facText = (allowSeparateBox && activeTxIdx > 0 && !activeRowFailed)
+                ? formatComFacilityLabel(activeTxIdx)
+                : '';
+
+            if (idBox) {
+                if (facText) {
+                    if (idBox.textContent !== facText) {
+                        idBox.textContent = facText;
                     }
+                    if (idBox.style) {
+                        idBox.style.display = 'block';
+                        try {
+                            const rb = typeof rightBox.getBoundingClientRect === 'function' ? rightBox.getBoundingClientRect() : null;
+                            if (rb && rb.width > 120 && rb.bottom > 40 && rb.bottom < 80) {
+                                idBox.style.width = Math.round(rb.width) + 'px';
+                                idBox.style.top = Math.round(rb.bottom) + 'px';
+                            }
+                        } catch (e) {}
+                    }
+                } else if (idBox.style) {
+                    idBox.style.display = 'none';
                 }
-                const showRowFac = Boolean(isTx && facText);
-                if (row.classList) {
-                    row.classList.toggle('wt-com-row-has-fac', showRowFac);
-                }
-                if (showRowFac) anyFacShown = true;
             }
             if (rightBox.classList) {
-                rightBox.classList.toggle('wt-com-has-fac', !hasNativeCustomComIdent && anyFacShown);
+                rightBox.classList.toggle('wt-com-id-attached', Boolean(facText));
             }
         } catch (e) {}
     }
@@ -10707,8 +10757,8 @@
                 if (binder && binder.menuSystem) {
                     installEasyUsabilityMenuHooks(binder.menuSystem);
                 }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 820);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 820);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 821);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 821);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

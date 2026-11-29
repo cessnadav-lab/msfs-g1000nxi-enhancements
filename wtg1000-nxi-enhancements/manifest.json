@@ -6,14 +6,14 @@
     "title":  "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer":  "Garmin / Working Title",
     "creator":  "Community Real-World IFR Enhancement",
-    "package_version":  "2.2.0",
+    "package_version":  "2.2.1",
     "minimum_game_version":  "1.36.2",
     "release_notes":  {
                           "neutral":  {
-                                          "LastUpdate":  "v2.2.0 (Build 820): (1) RAIM Prediction on Aux - GPS Status now automatically defaults to the loaded approach Missed Approach Point (MAPt) and live flight-plan ETA (ARV Time \u0026 Date) rather than the destination airport and a fixed offset. (2) Active transmitting COM frequency is now rendered in authentic Garmin G1000 NXi green (#00ff00) on both PFD and MFD with the tuned station facility ident/type displayed in green directly beneath the active COM frequency. Includes all v2.1.0 fixes for Engine softkey delegation (#1), 3rd-party GPS failures (#2), and double-column EIS layout (#3).",
+                                          "LastUpdate":  "v2.2.1 (Build 821): Matches authentic Garmin G1000 NXi COMM Frequency Identification box layout Ã¢â‚¬â€ keeps COM1/COM2 frequencies at full stock size with active TX COM in green (#00ff00) and displays the tuned station name (e.g. KPAE TOWER, KAWO CTAF, EMERGENCY) in a separate dedicated green-text box directly beneath the COM header on PFD, MFD Map pages, and MFD Reversionary mode. Includes v2.2.0 RAIM Auto-MAPt and live FPL ETA plus all v2.1.0 fixes (#1, #2, #3).",
                                           "OlderHistory":  ""
                                       }
                       },
     "package_order_hint":  "NONE",
-    "total_package_size":  "00000000000000585332"
+    "total_package_size":  "00000000000000587732"
 }

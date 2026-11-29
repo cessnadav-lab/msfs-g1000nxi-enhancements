@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.0` / `Build 820`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.1` / `Build 821`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.0.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.1.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -9,10 +9,12 @@
 
 ## In-Game Panel Screenshots
 
-### 1. Green Active COM Frequency, Station Facility Name & RAIM Auto-`MAPt` / FPL ETA (`v2.2.0`)
-The active transmitting COM frequency renders in authentic Garmin green (`#00ff00`) with the tuned station's identifier and type (`KPAE TWR`, `KAWO CTAF`, `KPAE ATIS`, `EMERG`) displayed in green directly beneath it on both PFD and MFD. On `Aux – GPS Status`, **RAIM Prediction** automatically populates the loaded approach's **Missed Approach Point (`RW16R`)** and live flight-plan **ETA (`00:14 UTC`)**.
+### 1. Green Active COM Frequency, Separate COM Station ID Box & RAIM Auto-`MAPt` / FPL ETA (`v2.2.1`)
+The active transmitting COM frequency renders in authentic Garmin green (`#00ff00`) at full stock size, with the tuned station's identifier and facility type (`KPAE TOWER`, `KAWO CTAF`, `KPAE ATIS`, `EMERGENCY`) displayed in green inside a **separate dedicated COMM Frequency Identification box** directly beneath the top-right COM header (matching real-world Garmin G1000 NXi hardware on PFD, MFD Map pages, and MFD Reversionary mode). On `Aux – GPS Status`, **RAIM Prediction** automatically populates the loaded approach's **Missed Approach Point (`RW16R`)** and live flight-plan **ETA (`00:14 UTC`)**.
 
-![Green Active COM, Facility Name, and RAIM Auto MAPt on Aux GPS Status](docs/screenshots/issues/v220-green-com-and-raim-mapt.png)
+![Garmin G1000 NXi Green Active COM and Separate Station ID Box on PFD](docs/screenshots/issues/v221-pfd-com-id-box.png)
+
+![RAIM Auto MAPt and FPL ETA on Aux GPS Status](docs/screenshots/issues/v220-green-com-and-raim-mapt.png)
 
 ### 2. Missed-Approach `Load?` Continuity & Active Hold Preservation
 Load a new approach (`PROC → Select Approach → Load?`) while flying inbound to or holding at the final missed-approach fix without dropping the active leg, disturbing LNAV, or triggering a course jump.
@@ -46,15 +48,15 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.0` (`Build 820`)
+## Release Notes — `v2.2.1` (`Build 821`)
 
-### What's New in `v2.2.0`
-- **RAIM Prediction Auto-Defaults to Loaded Approach `MAPt` & Live FPL ETA**:
-  - When an approach is loaded in the active flight plan, `Aux – GPS Status → RAIM Prediction` now automatically populates **Waypoint** with the approach's **Missed Approach Point (`MAPt`)** (instead of the destination aerodrome) and dynamically computes **ARV Time** and **ARV Date** from the active flight plan's remaining leg distance and groundspeed (with UTC midnight rollover).
+### What's New in `v2.2.1`
+- **Authentic Separate COMM Frequency Identification Box (PFD & MFD)**:
+  - Keeps `COM1` and `COM2` frequencies at full stock `24px` size with the active transmitting COM frequency rendered in authentic **Garmin green (`#00ff00`)**.
+  - Displays the tuned active COM station identifier and full facility type (e.g., **`KPAE TOWER`**, **`KAWO CTAF`**, **`KPAE ATIS`**, **`KPAE GROUND`**, **`EMERGENCY`** on `121.500`) in centered green inside a **separate dedicated dark box directly underneath the COM header** on PFD, MFD Map pages, and MFD Reversionary mode (auto-hiding on full-height MFD menu pages like FPL/AUX so it never covers page headers, and deferring to 3rd-party aircraft that draw their own COM ident).
+- **RAIM Prediction Auto-Defaults to Loaded Approach `MAPt` & Live FPL ETA** (`v2.2.0`):
+  - When an approach is loaded in the active flight plan, `Aux – GPS Status → RAIM Prediction` automatically populates **Waypoint** with the approach's **Missed Approach Point (`MAPt`)** (instead of the destination aerodrome) and dynamically computes **ARV Time** and **ARV Date** from the active flight plan's remaining leg distance and groundspeed (with UTC midnight rollover).
   - Manual pilot edits to Waypoint, ARV Time, or ARV Date are preserved, and `MENU → Reset to FPL MAPt / ETA` snaps back to live flight-plan values at any time.
-- **Green Active COM Frequency & Green Station Facility Name (PFD & MFD)**:
-  - The currently transmitting active COM frequency (`COM1` or `COM2`) renders in authentic **Garmin green (`#00ff00`)** on both PFD and MFD, following active TX selection on the audio panel.
-  - The tuned station's **facility identifier and type** (e.g., `KPAE TWR`, `KAWO CTAF`, `KPAE ATIS`, `EMERG` on `121.500`) is shown in **green** directly underneath the active COM frequency inside the top-right COM header without overlapping any MFD page or PFD instrument (automatically deferring to 3rd-party aircraft that draw their own COM ident).
 
 ### Recent Fixes (`v2.1.0`)
 - **Aircraft `Engine` Softkey Delegation (#1)**: Custom MFD pages (`Aux – GPS Status`, `Aux – System Status`, `WPT – Airport Information`, `FPL – Flight Plan Catalog`, `WPT – User WPT Information`, and MFD Reversionary root) delegate the **`Engine`** softkey to the aircraft's live root menu `Engine` handler so aircraft with dedicated **`EIS – Engine`** pages (e.g., COWS DA40/DA42) open them properly.
@@ -106,7 +108,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.0.zip` from GitHub Releases and extract it.
+2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.1.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -120,7 +122,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.0\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.1\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).
