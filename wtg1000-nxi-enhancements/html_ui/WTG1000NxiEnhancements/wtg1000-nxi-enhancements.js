@@ -1,9 +1,9 @@
 /**
- * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 (WTG1000)
- * Version: 2.0.0 (Build 800)
+ * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
+ * Version: 2.1.0 (Build 810)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
- * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA62, SR22, etc.)
+ * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
  * without modifying any Official MSFS package files.
  */
 (function () {
@@ -20,7 +20,7 @@
 
     const shouldInstallG1000Enhancements = !window.__WTG1000_NXI_ENHANCEMENTS_VER__;
     if (shouldInstallG1000Enhancements) {
-        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 800;
+        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 810;
     }
 
     // =========================================================================
@@ -2859,6 +2859,69 @@
         }
     }
 
+    function triggerAircraftEngineSoftkey(menuSys, selfHandler) {
+        if (!menuSys) {
+            return;
+        }
+        const candidateMenus = ['navmap-root', 'systemsetup-root', 'fpln-menu', 'traffic-root'];
+        for (let i = 0; i < candidateMenus.length; i++) {
+            try {
+                const mName = candidateMenus[i];
+                const m = (typeof menuSys.getMenu === 'function')
+                    ? menuSys.getMenu(mName)
+                    : (menuSys.registeredMenus && menuSys.registeredMenus[mName]);
+                if (m && typeof m.getItem === 'function') {
+                    const item0 = m.getItem(0);
+                    const lbl = (item0 && item0.label && typeof item0.label.get === 'function')
+                        ? String(item0.label.get() || '')
+                        : (item0 && typeof item0.label === 'string' ? item0.label : '');
+                    if (item0 && typeof item0.handler === 'function' && item0.handler !== selfHandler && (!lbl || /engine|eis|eng/i.test(lbl))) {
+                        item0.handler.call(m, menuSys);
+                        return;
+                    }
+                }
+            } catch (e) {}
+        }
+        try {
+            if (typeof menuSys.pushMenu === 'function') {
+                menuSys.pushMenu('engine-menu');
+            }
+        } catch (e) {}
+    }
+
+    function syncAuxContainerLayout(el) {
+        let availW = 876;
+        let extraLeft = 0;
+        try {
+            const parent = el && el.parentElement;
+            const pRect = (parent && typeof parent.getBoundingClientRect === 'function') ? parent.getBoundingClientRect() : null;
+            const eisEl = (typeof document !== 'undefined' && typeof document.querySelector === 'function')
+                ? document.querySelector('.eis:not(.hidden)')
+                : null;
+            const eisRect = (eisEl && typeof eisEl.getBoundingClientRect === 'function') ? eisEl.getBoundingClientRect() : null;
+            const eisRight = (eisRect && eisRect.width > 10 && eisRect.right > 0 && eisRect.right < 500) ? Math.round(eisRect.right) : 0;
+            const pageLeft = (pRect && pRect.width > 0) ? Math.round(pRect.left) : 0;
+            const pageW = (pRect && pRect.width > 0) ? Math.round(pRect.width) : 0;
+            if (pageW > 0) {
+                if (eisRight > pageLeft + 2) {
+                    extraLeft = eisRight - pageLeft;
+                }
+                const maxRightW = (pageLeft > 0 || eisRight > 0) ? Math.max(480, 1024 - Math.max(pageLeft, eisRight)) : pageW;
+                availW = Math.max(480, Math.min(pageW - extraLeft, maxRightW));
+            } else if (eisRight > 160) {
+                availW = Math.max(480, 1024 - eisRight);
+            }
+            if (el && el.style) {
+                el.style.left = extraLeft + 'px';
+                el.style.width = extraLeft > 0 ? (availW + 'px') : '100%';
+            }
+            if (el && el.classList) {
+                el.classList.toggle('wt-aux-compact', availW < 800);
+            }
+        } catch (e) {}
+        return { availW: availW, extraLeft: extraLeft, isCompact: availW < 800 };
+    }
+
     function installEasyUsabilityMenuHooks(menuSys) {
         if (!menuSys) {
             return;
@@ -2895,7 +2958,8 @@
             // 2. Register 'wpt-airport-info-menu' for WPT -> Airport Information page
             if (mfdMod && mfdMod.SoftKeyMenu && typeof menuSys.addMenu === 'function') {
                 const aptMenu = new mfdMod.SoftKeyMenu(menuSys);
-                aptMenu.addItem(0, 'Engine', function () { menuSys.pushMenu('engine-menu'); });
+                const aptEngHandler = function () { triggerAircraftEngineSoftkey(menuSys, aptEngHandler); };
+                aptMenu.addItem(0, 'Engine', aptEngHandler);
                 aptMenu.addItem(2, 'Map Opt', function () { menuSys.pushMenu('map-opt'); });
                 const focusAptGrp = function (propName) {
                     if (!currentAirportInfoPage) return;
@@ -3710,8 +3774,49 @@
                 '.mfd-page.wt-fpl-wide-mode .mfd-fplmap .map-minicompass { top: 26px; }',
                 '.mfd-page.wt-fpl-wide-mode .mfd-fplmap .map-pointerinfolayer-box { top: 2px; }',
                 '.mfd-page.wt-fpl-wide-mode .mfd-fplmap .map-indicator-group-center { top: 155px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl.mfd-dark-background.wide {',
+                '  width: 100% !important;',
+                '}',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl.mfd-dark-background.wide::before {',
+                '  left: 50%; width: 50%;',
+                '}',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl > div:first-child {',
+                '  width: 100% !important;',
+                '}',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl > div:nth-child(2),',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl > div:nth-child(3) {',
+                '  margin-left: calc(50% + 6px); width: calc(50% - 12px);',
+                '}',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl-bottom-prompt {',
+                '  left: 50%; width: 50%;',
+                '}',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fplmap {',
+                '  width: 50% !important;',
+                '}',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpln-container {',
+                '  width: calc(100% - 16px) !important;',
+                '}',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .fix-container:not(.hide-element):not(.hidden-element) {',
+                '  width: 100% !important; font-size: 16px;',
+                '}',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .fix-container > div:first-child,',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .fix-name { width: 150px; flex: 0 0 150px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-dtk-value { width: 52px; flex: 0 0 52px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-dis-value { width: 76px; flex: 0 0 76px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-alt-value { width: 92px; flex: 0 0 92px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .wt-wide-fuel { width: 90px; flex: 0 0 90px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .wt-wide-ete { width: 68px; flex: 0 0 68px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .wt-wide-eta { width: 92px; flex: 0 0 92px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .wt-wide-brg { width: 58px; flex: 0 0 58px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl-plan-box #dtk { left: 170px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl-plan-box #dis { left: 242px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl-plan-box #alt { left: 325px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl-plan-box #wt-hdr-fuel { left: 422px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl-plan-box #wt-hdr-ete { left: 500px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl-plan-box #wt-hdr-eta { left: 584px; }',
+                '.mfd-page.wt-fpl-wide-mode.wt-fpl-wide-compact .mfd-fpl-plan-box #wt-hdr-brg { left: 652px; }',
                 '.wt-custom-pane {',
-                '  position: absolute; top: 48px; right: 0px; width: 436px; height: 686px;',
+                '  position: absolute; top: 48px; right: 0px; width: 436px; max-width: 56%; height: 686px;',
                 '  background: rgb(50, 50, 50); color: whitesmoke; font-family: Roboto, sans-serif;',
                 '  padding: 6px 5px 8px 5px; box-sizing: border-box; overflow: hidden;',
                 '}',
@@ -3747,18 +3852,19 @@
                 '  position: absolute; bottom: 8px; left: 0; width: 100%; text-align: center; font-size: 15px; color: white;',
                 '}',
                 '.wt-aux-fullpage {',
-                '  position: absolute; left: 0px; top: 52px; width: 876px; height: 682px;',
+                '  position: absolute; left: 0px; top: 52px; width: 100%; max-width: 100%; height: 682px;',
                 '  background: rgb(50, 50, 50); color: whitesmoke; font-family: Roboto, sans-serif;',
                 '  padding: 6px 10px 6px 10px; box-sizing: border-box; overflow: hidden;',
                 '}',
                 '.wt-gps-top-grid {',
-                '  display: grid; grid-template-columns: 272px 286px 282px; grid-gap: 0 8px; height: 372px;',
+                '  display: grid; grid-template-columns: minmax(0, 1.0fr) minmax(0, 1.05fr) minmax(0, 1.0fr); grid-gap: 0 8px; height: 372px;',
                 '}',
-                '.wt-gps-right-col { display: flex; flex-direction: column; justify-content: space-between; height: 372px; }',
-                '.wt-aux-gbox { position: relative; padding-top: 9px; box-sizing: border-box; }',
+                '.wt-gps-right-col { display: flex; flex-direction: column; justify-content: space-between; height: 372px; min-width: 0; }',
+                '.wt-aux-gbox { position: relative; padding-top: 9px; box-sizing: border-box; min-width: 0; }',
                 '.wt-aux-gbox-title {',
                 '  position: absolute; left: 14px; top: 0px; background: rgb(50, 50, 50);',
                 '  color: white; font-size: 14px; padding: 0 4px; z-index: 5; line-height: 15px;',
+                '  max-width: calc(100% - 20px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
                 '}',
                 '.wt-aux-gbox-body {',
                 '  border-radius: 9px; border: 1px solid rgb(125, 125, 125);',
@@ -3769,16 +3875,17 @@
                 '  position: absolute; right: 8px; top: 7px; border: 1px solid rgb(135, 135, 135);',
                 '  border-radius: 4px; padding: 1px 6px; font-size: 13px; color: white; background: #0a0d12;',
                 '}',
-                '.wt-gps-kv { display: flex; justify-content: space-between; align-items: center; height: 25px; font-size: 16px; }',
-                '.wt-gps-kv > span:first-child { color: #b8c0cc; font-size: 14px; }',
-                '.wt-gps-kv > span:last-child { color: whitesmoke; font-weight: bold; }',
+                '.wt-gps-kv { display: flex; justify-content: space-between; align-items: center; gap: 4px; height: 25px; font-size: 16px; }',
+                '.wt-gps-kv > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+                '.wt-gps-kv > span:first-child { color: #b8c0cc; font-size: 14px; flex: 0 1 auto; }',
+                '.wt-gps-kv > span:last-child { color: whitesmoke; font-weight: bold; flex: 0 0 auto; }',
                 '.wt-gps-sep { border-top: 1px solid rgb(105, 110, 118); margin: 5px 0; }',
                 '.wt-gps-edit { color: cyan !important; padding: 0 4px; border-radius: 2px; }',
                 '.wt-gps-edit.wt-selected { background: cyan !important; color: #000 !important; }',
                 '.wt-gps-raim-btn-wrap { display: flex; flex-direction: column; align-items: center; margin-top: 8px; }',
                 '.wt-gps-raim-btn {',
                 '  border: 1px solid rgb(150, 155, 165); border-radius: 5px; padding: 3px 14px;',
-                '  font-size: 16px; color: white; background: #10141b; min-width: 156px; text-align: center;',
+                '  font-size: 16px; color: white; background: #10141b; min-width: 156px; max-width: 100%; box-sizing: border-box; text-align: center;',
                 '}',
                 '.wt-gps-raim-btn.wt-selected { background: cyan !important; color: #000 !important; border-color: cyan; font-weight: bold; }',
                 '.wt-gps-raim-status { margin-top: 6px; font-size: 16px; font-weight: bold; height: 20px; text-align: center; }',
@@ -3791,16 +3898,18 @@
                 '  border: 1px solid #9aa4b2; margin-right: 10px; font-size: 14px; color: #28e038; background: #05070a;',
                 '}',
                 '.wt-gps-sbas-row.wt-selected .wt-gps-sbas-chk { border-color: #000; background: #002226; color: #28e038; }',
-                '.wt-sys-grid { display: grid; grid-template-columns: 468px 380px; grid-gap: 0 8px; height: 668px; }',
-                '.wt-sys-right-col { display: flex; flex-direction: column; justify-content: space-between; height: 668px; }',
+                '.wt-sys-grid { display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr); grid-gap: 0 8px; height: 668px; }',
+                '.wt-sys-right-col { display: flex; flex-direction: column; justify-content: space-between; height: 668px; min-width: 0; }',
                 '.wt-sys-lru-hdr {',
-                '  display: grid; grid-template-columns: 118px 54px 158px 1fr; font-size: 13px; color: #cfd6e0;',
+                '  display: grid; grid-template-columns: minmax(0, 1.15fr) 36px minmax(0, 1.25fr) minmax(0, 0.78fr); font-size: 13px; color: #cfd6e0;',
                 '  border-bottom: 1px solid rgb(120, 126, 136); padding: 0 6px 4px 6px; margin-bottom: 4px;',
                 '}',
+                '.wt-sys-lru-hdr > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
                 '.wt-sys-lru-row {',
-                '  display: grid; grid-template-columns: 118px 54px 158px 1fr; align-items: center;',
+                '  display: grid; grid-template-columns: minmax(0, 1.15fr) 36px minmax(0, 1.25fr) minmax(0, 0.78fr); align-items: center;',
                 '  height: 31px; padding: 0 6px; font-size: 16px; color: whitesmoke;',
                 '}',
+                '.wt-sys-lru-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
                 '.wt-sys-lru-row > span:first-child { color: #c8d0dc; font-size: 15px; }',
                 '.wt-sys-lru-row.wt-selected { background: cyan; color: #000 !important; font-weight: bold; }',
                 '.wt-sys-lru-row.wt-selected > span { color: #000 !important; }',
@@ -3809,9 +3918,28 @@
                 '.wt-sys-lru-row.wt-selected .wt-sys-ok { color: #006b12 !important; }',
                 '.wt-sys-db-item { padding: 4px 6px; border-bottom: 1px solid rgba(110,118,130,0.35); }',
                 '.wt-sys-db-item.wt-selected { background: rgba(0, 255, 255, 0.22); outline: 1px solid cyan; }',
-                '.wt-sys-db-title { font-size: 15px; color: white; font-weight: bold; margin-bottom: 2px; }',
-                '.wt-sys-db-sub { display: flex; justify-content: space-between; font-size: 14px; color: #b8c0cc; height: 20px; align-items: center; }',
-                '.wt-sys-db-sub > span:last-child { color: whitesmoke; }'
+                '.wt-sys-db-title { font-size: 15px; color: white; font-weight: bold; margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+                '.wt-sys-db-sub { display: flex; justify-content: space-between; gap: 6px; font-size: 14px; color: #b8c0cc; height: 20px; align-items: center; }',
+                '.wt-sys-db-sub > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+                '.wt-sys-db-sub > span:last-child { color: whitesmoke; }',
+                /* Compact responsive adjustments for aircraft with double-column EIS strips (e.g. FSR500, Baron G58, DA62) */
+                '.wt-aux-fullpage.wt-aux-compact { padding: 6px 6px 6px 6px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-gps-top-grid { grid-gap: 0 6px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-sys-grid { grid-gap: 0 6px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-aux-gbox-title { font-size: 12.5px; left: 10px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-aux-gbox-body { padding: 8px 7px 6px 7px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-gps-northup { font-size: 11px; padding: 1px 4px; right: 5px; top: 5px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-gps-kv { font-size: 13.5px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-gps-kv > span:first-child { font-size: 12px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-gps-raim-btn { min-width: 0; padding: 3px 10px; font-size: 13.5px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-gps-raim-status { font-size: 13.5px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-gps-sbas-row { font-size: 15px; padding: 0 4px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-sys-lru-hdr { font-size: 11.5px; padding: 0 4px 4px 4px; grid-template-columns: minmax(0, 1.12fr) 30px minmax(0, 1.25fr) minmax(0, 0.78fr); }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-sys-lru-row { font-size: 13.5px; padding: 0 4px; grid-template-columns: minmax(0, 1.12fr) 30px minmax(0, 1.25fr) minmax(0, 0.78fr); }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-sys-lru-row > span:first-child { font-size: 13px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-sys-ok, .wt-aux-fullpage.wt-aux-compact .wt-sys-fail { font-size: 16px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-sys-db-title { font-size: 13px; }',
+                '.wt-aux-fullpage.wt-aux-compact .wt-sys-db-sub { font-size: 12px; }'
             ].join('\n');
             document.head.appendChild(st);
         }
@@ -4376,6 +4504,10 @@
             const pageEl = mfdFplPageInstance.viewContainerRef.instance;
             pageEl.classList.toggle('wt-fpl-wide-mode', !!mfdWideFplEnabled);
             pageEl.classList.toggle('wt-fpl-cum-mode', !!mfdWideCumMode);
+            try {
+                const pr = typeof pageEl.getBoundingClientRect === 'function' ? pageEl.getBoundingClientRect() : null;
+                pageEl.classList.toggle('wt-fpl-wide-compact', !!(mfdWideFplEnabled && pr && pr.width > 0 && pr.width < 820));
+            } catch (e) {}
 
             if (mfdFplPageInstance.compiledMap && mfdFplPageInstance.compiledMap.context && mfdFplPageInstance._wtAppliedWideMap !== mfdWideFplEnabled) {
                 mfdFplPageInstance._wtAppliedWideMap = mfdWideFplEnabled;
@@ -5342,6 +5474,8 @@
         let activeUserWptPage = null;
         if (mfdMod.SoftKeyMenu && typeof pluginMenuSystem.addMenu === 'function') {
             const catMenu = new mfdMod.SoftKeyMenu(pluginMenuSystem);
+            const catEngHandler = function () { triggerAircraftEngineSoftkey(pluginMenuSystem, catEngHandler); };
+            catMenu.addItem(0, 'Engine', catEngHandler);
             catMenu.addItem(2, 'Map Opt', function () { pluginMenuSystem.pushMenu('map-opt'); });
             catMenu.addItem(3, 'New', function () {
                 if (activeCatalogPage) {
@@ -5372,6 +5506,8 @@
             pluginMenuSystem.addMenu('wt-fpl-catalog-menu', catMenu);
 
             const usrMenu = new mfdMod.SoftKeyMenu(pluginMenuSystem);
+            const usrEngHandler = function () { triggerAircraftEngineSoftkey(pluginMenuSystem, usrEngHandler); };
+            usrMenu.addItem(0, 'Engine', usrEngHandler);
             usrMenu.addItem(2, 'Map Opt', function () { pluginMenuSystem.pushMenu('map-opt'); });
             usrMenu.addItem(3, 'New', function () { openCreateUserWaypointDialog(); });
             usrMenu.addItem(7, 'Delete', function () {
@@ -5871,7 +6007,8 @@
         let activeSystemStatusPage = null;
         if (mfdMod.SoftKeyMenu && typeof pluginMenuSystem.addMenu === 'function') {
             const gpsMenu = new mfdMod.SoftKeyMenu(pluginMenuSystem);
-            gpsMenu.addItem(0, 'Engine', function () { pluginMenuSystem.pushMenu('engine-menu'); });
+            const gpsEngHandler = function () { triggerAircraftEngineSoftkey(pluginMenuSystem, gpsEngHandler); };
+            gpsMenu.addItem(0, 'Engine', gpsEngHandler);
             gpsMenu.addItem(2, 'GPS1', function () {
                 if (activeGpsStatusPage) activeGpsStatusPage.selectReceiver(1);
             }, true);
@@ -5888,7 +6025,8 @@
             pluginMenuSystem.addMenu('wt-gps-status-menu', gpsMenu);
 
             const sysMenu = new mfdMod.SoftKeyMenu(pluginMenuSystem);
-            sysMenu.addItem(0, 'Engine', function () { pluginMenuSystem.pushMenu('engine-menu'); });
+            const sysEngHandler = function () { triggerAircraftEngineSoftkey(pluginMenuSystem, sysEngHandler); };
+            sysMenu.addItem(0, 'Engine', sysEngHandler);
             sysMenu.addItem(2, 'LRU', function () {
                 if (activeSystemStatusPage) activeSystemStatusPage.selectSection('lru');
             }, false);
@@ -6187,6 +6325,7 @@
                 ensureCustomModalDom();
                 const el = this.contentRef.instance;
                 if (!el) return;
+                const auxLayout = syncAuxContainerLayout(el);
 
                 let lat = 47.9063;
                 let lon = -122.2815;
@@ -6243,7 +6382,7 @@
                 const rxFailed = (this.selectedRx === 1 && failGps1 > 0) || (this.selectedRx === 2 && failGps2 > 0);
                 const waasActive = !rxFailed && failWaas <= 0 && this.waasEnabled;
                 const navActiveGps = (failGps1 > 0 && failGps2 <= 0) ? 'GPS2' : ((failGps1 > 0 && failGps2 > 0) ? 'NONE' : 'GPS1');
-                const gpsSolutionText = rxFailed ? 'ACQUIRING' : (waasActive ? '3D DIFF NAV' : '3D NAV');
+                const gpsSolutionText = rxFailed ? 'NO SOLUTION' : (waasActive ? '3D DIFF NAV' : '3D NAV');
                 const sbasStatusText = rxFailed ? 'Inactive' : (waasActive ? 'Active' : 'Disabled');
 
                 const driftDeg = ((zuluSec / 240) % 360) + (this.selectedRx === 2 ? 1.5 : 0);
@@ -6290,12 +6429,12 @@
 
                 const cursorOn = this.scrollController.getIsScrollEnabled();
 
-                // Build Skyview SVG (240 x 320 area inside Constellation box)
+                // Build Skyview SVG (responsive viewBox inside Constellation box)
                 const cx = 124;
                 const cy = 176;
                 const rOuter = 112;
                 const rInner = 56;
-                let skySvg = '<svg width="248" height="328" viewBox="0 0 248 328" style="display:block;margin:0 auto;">';
+                let skySvg = '<svg width="100%" height="100%" viewBox="0 0 248 328" preserveAspectRatio="xMidYMid meet" style="display:block;max-height:336px;margin:0 auto;">';
                 skySvg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + rOuter + '" fill="none" stroke="rgb(138,146,158)" stroke-width="1.4"/>';
                 skySvg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + rInner + '" fill="none" stroke="rgb(110,118,130)" stroke-width="1.1" stroke-dasharray="3,3"/>';
                 skySvg += '<line x1="' + (cx - 5) + '" y1="' + cy + '" x2="' + (cx + 5) + '" y2="' + cy + '" stroke="rgb(150,158,170)" stroke-width="1.2"/>';
@@ -6305,25 +6444,31 @@
                 skySvg += '<text x="' + cx + '" y="' + (cy + rOuter + 15) + '" fill="#b8c0cc" font-size="12" text-anchor="middle">S</text>';
                 skySvg += '<text x="' + (cx - rOuter - 10) + '" y="' + (cy + 4) + '" fill="#b8c0cc" font-size="12" text-anchor="middle">W</text>';
 
-                for (let i = 0; i < satData.length; i++) {
-                    const s = satData[i];
-                    if (s.snr <= 0 && !rxFailed) continue;
-                    const rad = ((s.az - 90) * Math.PI) / 180;
-                    const dist = ((90 - Math.max(5, Math.min(90, s.el))) / 90) * rOuter;
-                    const sx = Math.round(cx + Math.cos(rad) * dist);
-                    const sy = Math.round(cy + Math.sin(rad) * dist);
-                    const fillCol = s.locked ? '#28d838' : (s.collecting ? '#38d8f0' : 'none');
-                    const strokeCol = s.locked ? '#28d838' : (s.collecting ? '#38d8f0' : '#8a94a4');
-                    const txtCol = (s.locked || s.collecting) ? '#000000' : '#c8d0dc';
-                    skySvg += '<rect x="' + (sx - 14) + '" y="' + (sy - 8) + '" width="28" height="16" rx="8" ry="8" fill="' + fillCol + '" stroke="' + strokeCol + '" stroke-width="1.3"/>';
-                    skySvg += '<text x="' + sx + '" y="' + (sy + 4) + '" fill="' + txtCol + '" font-size="10.5" font-weight="bold" text-anchor="middle">' + s.prn + '</text>';
+                if (rxFailed) {
+                    skySvg += '<rect x="52" y="158" width="144" height="36" rx="5" ry="5" fill="rgba(40,0,0,0.85)" stroke="#ff4444" stroke-width="1.4"/>';
+                    skySvg += '<text x="' + cx + '" y="181" fill="#ff4444" font-size="16" font-weight="bold" text-anchor="middle">GPS' + this.selectedRx + ' FAIL</text>';
+                } else {
+                    for (let i = 0; i < satData.length; i++) {
+                        const s = satData[i];
+                        if (s.snr <= 0) continue;
+                        const rad = ((s.az - 90) * Math.PI) / 180;
+                        const dist = ((90 - Math.max(5, Math.min(90, s.el))) / 90) * rOuter;
+                        const sx = Math.round(cx + Math.cos(rad) * dist);
+                        const sy = Math.round(cy + Math.sin(rad) * dist);
+                        const fillCol = s.locked ? '#28d838' : (s.collecting ? '#38d8f0' : 'none');
+                        const strokeCol = s.locked ? '#28d838' : (s.collecting ? '#38d8f0' : '#8a94a4');
+                        const txtCol = (s.locked || s.collecting) ? '#000000' : '#c8d0dc';
+                        skySvg += '<rect x="' + (sx - 14) + '" y="' + (sy - 8) + '" width="28" height="16" rx="8" ry="8" fill="' + fillCol + '" stroke="' + strokeCol + '" stroke-width="1.3"/>';
+                        skySvg += '<text x="' + sx + '" y="' + (sy + 4) + '" fill="' + txtCol + '" font-size="10.5" font-weight="bold" text-anchor="middle">' + s.prn + '</text>';
+                    }
                 }
                 skySvg += '</svg>';
 
-                // Build Signal Strength SVG (832 x 248 inside bottom GroupBox)
-                let barSvg = '<svg width="832" height="248" viewBox="0 0 832 248" style="display:block;margin:2px auto 0 auto;">';
-                const chartLeft = 18;
-                const chartRight = 814;
+                // Build Signal Strength SVG (dynamically sized for single- and double-column EIS widths)
+                const barSvgW = Math.max(520, Math.min(832, auxLayout.availW - 36));
+                let barSvg = '<svg width="100%" height="248" viewBox="0 0 ' + barSvgW + ' 248" preserveAspectRatio="xMidYMid meet" style="display:block;margin:2px auto 0 auto;">';
+                const chartLeft = auxLayout.isCompact ? 10 : 18;
+                const chartRight = barSvgW - chartLeft;
                 const chartTop = 14;
                 const chartBot = 212;
                 const chartH = chartBot - chartTop;
@@ -6333,23 +6478,31 @@
                     barSvg += '<line x1="' + chartLeft + '" y1="' + gy + '" x2="' + chartRight + '" y2="' + gy + '" stroke="rgb(105,112,122)" stroke-width="1"' + dash + '/>';
                 }
                 const slotW = (chartRight - chartLeft) / satData.length;
-                const barW = 28;
+                const barW = Math.max(18, Math.min(28, Math.floor(slotW * 0.58)));
+                const prnFontSize = auxLayout.isCompact ? 11.5 : 13;
                 for (let i = 0; i < satData.length; i++) {
                     const s = satData[i];
                     const bx = Math.round(chartLeft + i * slotW + (slotW - barW) / 2);
                     const bh = Math.round((s.snr / 100) * chartH);
                     const by = chartBot - bh;
-                    if (s.locked) {
-                        barSvg += '<rect x="' + bx + '" y="' + by + '" width="' + barW + '" height="' + bh + '" fill="#28d838" stroke="#28d838" stroke-width="1"/>';
-                        if (s.diff && bh >= 18) {
-                            barSvg += '<text x="' + (bx + barW / 2) + '" y="' + (chartBot - 5) + '" fill="#000" font-size="13" font-weight="bold" text-anchor="middle">D</text>';
+                    if (!rxFailed) {
+                        if (s.locked) {
+                            barSvg += '<rect x="' + bx + '" y="' + by + '" width="' + barW + '" height="' + bh + '" fill="#28d838" stroke="#28d838" stroke-width="1"/>';
+                            if (s.diff && bh >= 18) {
+                                barSvg += '<text x="' + (bx + barW / 2) + '" y="' + (chartBot - 5) + '" fill="#000" font-size="' + prnFontSize + '" font-weight="bold" text-anchor="middle">D</text>';
+                            }
+                        } else if (s.collecting && bh > 4) {
+                            barSvg += '<rect x="' + bx + '" y="' + by + '" width="' + barW + '" height="' + bh + '" fill="#42dcf4" stroke="#42dcf4" stroke-width="1"/>';
+                        } else {
+                            barSvg += '<rect x="' + bx + '" y="' + (chartBot - 38) + '" width="' + barW + '" height="38" fill="none" stroke="rgb(115,122,132)" stroke-width="1" stroke-dasharray="2,2"/>';
                         }
-                    } else if (s.collecting && bh > 4) {
-                        barSvg += '<rect x="' + bx + '" y="' + by + '" width="' + barW + '" height="' + bh + '" fill="#42dcf4" stroke="#42dcf4" stroke-width="1"/>';
-                    } else {
-                        barSvg += '<rect x="' + bx + '" y="' + (chartBot - 38) + '" width="' + barW + '" height="38" fill="none" stroke="rgb(115,122,132)" stroke-width="1" stroke-dasharray="2,2"/>';
                     }
-                    barSvg += '<text x="' + (bx + barW / 2) + '" y="' + (chartBot + 20) + '" fill="whitesmoke" font-size="13" font-weight="bold" text-anchor="middle">' + s.prn + '</text>';
+                    barSvg += '<text x="' + (bx + barW / 2) + '" y="' + (chartBot + 20) + '" fill="' + (rxFailed ? '#7e8794' : 'whitesmoke') + '" font-size="' + prnFontSize + '" font-weight="bold" text-anchor="middle">' + s.prn + '</text>';
+                }
+                if (rxFailed) {
+                    const midX = Math.round(barSvgW / 2);
+                    barSvg += '<rect x="' + (midX - 150) + '" y="90" width="300" height="40" rx="6" ry="6" fill="rgba(40,0,0,0.88)" stroke="#ff4444" stroke-width="1.5"/>';
+                    barSvg += '<text x="' + midX + '" y="116" fill="#ff4444" font-size="16" font-weight="bold" text-anchor="middle">GPS' + this.selectedRx + ' RECEIVER FAILED / NO SIGNAL</text>';
                 }
                 barSvg += '</svg>';
 
@@ -6357,8 +6510,8 @@
                 const hdopStr = rxFailed ? '-.-' : (this.selectedRx === 1 ? '0.7' : '0.8');
                 const hfomStr = rxFailed ? '--- FT' : (waasActive ? (this.selectedRx === 1 ? '8 FT' : '9 FT') : '28 FT');
                 const vfomStr = rxFailed ? '--- FT' : (waasActive ? (this.selectedRx === 1 ? '18 FT' : '21 FT') : '54 FT');
-                const latStr = formatDegMinCoord(lat, true);
-                const lonStr = formatDegMinCoord(lon, false);
+                const latStr = rxFailed ? 'N --\u00B0--.--\'' : formatDegMinCoord(lat, true);
+                const lonStr = rxFailed ? 'W ---\u00B0--.--\'' : formatDegMinCoord(lon, false);
 
                 let lowerRightHtml = '';
                 if (this.rightMode === 'raim') {
@@ -6405,7 +6558,7 @@
                         '</div>';
                 }
 
-                const solColor = rxFailed ? '#f5d142' : '#28e038';
+                const solColor = rxFailed ? '#ff4444' : '#28e038';
                 el.innerHTML =
                     '<div class="wt-gps-top-grid">' +
                       '<div class="wt-aux-gbox" style="height:372px;">' +
@@ -6455,7 +6608,7 @@
                 try {
                     if (typeof el.getBoundingClientRect === 'function') {
                         const r = el.getBoundingClientRect();
-                        const ok = (r.top >= 48 && r.left >= 140 && r.width >= 860 && r.bottom <= 738 && el.scrollHeight <= el.clientHeight + 2) ? 1 : 0;
+                        const ok = (r.top >= 48 && r.left >= 140 && r.width >= 520 && r.right <= 1026 && r.bottom <= 738 && el.scrollHeight <= el.clientHeight + 2 && el.scrollWidth <= el.clientWidth + 2) ? 1 : 0;
                         safeSetSimVar('L:CT182T_DBG_AUXPAGE_OK', 'Number', ok);
                     }
                 } catch (e) {}
@@ -6524,10 +6677,18 @@
                         airframeName = 'Diamond DA62';
                         cfgId = 'FC6BDA62';
                         sysId = '00F4DA620';
+                    } else if (/DA42/i.test(combined)) {
+                        airframeName = 'Diamond DA42';
+                        cfgId = 'FC6BDA42';
+                        sysId = '00F4DA420';
                     } else if (/DA40/i.test(combined)) {
                         airframeName = 'Diamond DA40 NG';
                         cfgId = 'FC6BDA40';
                         sysId = '00F4DA40N';
+                    } else if (/FSR500|M500|PA-?46/i.test(combined)) {
+                        airframeName = 'Piper M500 / FSR500';
+                        cfgId = 'FC6BM500';
+                        sysId = '00F4PA46T';
                     } else if (/SR22/i.test(combined)) {
                         airframeName = 'Cirrus SR22T';
                         cfgId = 'FC6BSR22';
@@ -6690,6 +6851,7 @@
                 ensureCustomModalDom();
                 const el = this.contentRef.instance;
                 if (!el) return;
+                const auxLayout = syncAuxContainerLayout(el);
 
                 let failMask = 0;
                 let failGps1 = 0;
@@ -6796,7 +6958,7 @@
                 try {
                     if (typeof el.getBoundingClientRect === 'function') {
                         const r = el.getBoundingClientRect();
-                        const ok = (r.top >= 48 && r.left >= 140 && r.width >= 860 && r.bottom <= 738 && el.scrollHeight <= el.clientHeight + 2) ? 1 : 0;
+                        const ok = (r.top >= 48 && r.left >= 140 && r.width >= 520 && r.right <= 1026 && r.bottom <= 738 && el.scrollHeight <= el.clientHeight + 2 && el.scrollWidth <= el.clientWidth + 2) ? 1 : 0;
                         safeSetSimVar('L:CT182T_DBG_AUXPAGE_OK', 'Number', ok);
                     }
                 } catch (e) {}
@@ -8086,6 +8248,8 @@
         activeAlertKeys: {},
         lastStateSig: '',
         applyingBusGuard: false,
+        extGia1State: 'On',
+        extGia2State: 'On',
         binder: null,
         pfdReversionaryActive: false,
         mfdReversionaryActive: false,
@@ -8196,6 +8360,11 @@
         let legWaas = 0;
         let legRaim = 0;
         let hwBackup = 0;
+        let extCbGp1 = 0;
+        let extCbGp2 = 0;
+        let simPartialGps = 0;
+        let extGia1Fail = false;
+        let extGia2Fail = false;
 
         if (overrides && typeof overrides === 'object') {
             rawLruMask = Math.max(0, Math.floor(Number(overrides.lruMask) || 0));
@@ -8203,7 +8372,24 @@
             if (overrides.hwDisplayBackup !== undefined) {
                 hwBackup = Number(overrides.hwDisplayBackup) || 0;
             }
+            if (overrides.cbGp1 !== undefined) {
+                extCbGp1 = Number(overrides.cbGp1) || 0;
+            }
+            if (overrides.cbGp2 !== undefined) {
+                extCbGp2 = Number(overrides.cbGp2) || 0;
+            }
+            if (overrides.partialPanelGps !== undefined) {
+                simPartialGps = Number(overrides.partialPanelGps) || 0;
+            }
+            if (overrides.extGia1Fail !== undefined) {
+                extGia1Fail = Boolean(overrides.extGia1Fail);
+            }
+            if (overrides.extGia2Fail !== undefined) {
+                extGia2Fail = Boolean(overrides.extGia2Fail);
+            }
         } else {
+            extGia1Fail = (failureRuntime.extGia1State === 'Off' || failureRuntime.extGia1State === 'Failed');
+            extGia2Fail = (failureRuntime.extGia2State === 'Off' || failureRuntime.extGia2State === 'Failed');
             try {
                 if (typeof SimVar !== 'undefined') {
                     rawLruMask = Math.max(0, Math.floor(Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_LRU_MASK', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_LRU_MASK', 'Number') || 0)));
@@ -8213,6 +8399,10 @@
                     legWaas = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_WAAS', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_WAAS', 'Number') || 0);
                     legRaim = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_RAIM', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_RAIM', 'Number') || 0);
                     hwBackup = Number(SimVar.GetSimVarValue('L:AS1000_MID_Display_Backup_Active', 'Number') || SimVar.GetSimVarValue('L:AS1000_MIDCom_Display_Backup_Active', 'Number') || 0);
+                    // 3rd-party aircraft GPS circuit breakers (e.g. COWS DA40/DA42 L:CB_GP1 / L:CB_GP2) and MSFS native GPS failure
+                    extCbGp1 = Number(SimVar.GetSimVarValue('L:CB_GP1', 'Number') || 0);
+                    extCbGp2 = Number(SimVar.GetSimVarValue('L:CB_GP2', 'Number') || 0);
+                    simPartialGps = Number(SimVar.GetSimVarValue('PARTIAL PANEL GPS', 'Enum') || 0);
                 }
             } catch (e) {}
         }
@@ -8220,8 +8410,10 @@
         const hasLru = function (bit) { return (rawLruMask & bit) !== 0; };
         const hasExtra = function (bit) { return (rawExtraMask & bit) !== 0; };
 
-        const gia1Fail = hasLru(FAIL_LRU_BIT.GIA1);
-        const gia2Fail = hasLru(FAIL_LRU_BIT.GIA2);
+        const injectedGia1Fail = hasLru(FAIL_LRU_BIT.GIA1);
+        const injectedGia2Fail = hasLru(FAIL_LRU_BIT.GIA2);
+        const gia1Fail = injectedGia1Fail || extGia1Fail;
+        const gia2Fail = injectedGia2Fail || extGia2Fail;
         const gdu1Fail = hasLru(FAIL_LRU_BIT.GDU1);
         const gdu2Fail = hasLru(FAIL_LRU_BIT.GDU2);
         const displayBackup = hasExtra(FAIL_EXTRA_BIT.DISPLAY_BACKUP) || hwBackup > 0;
@@ -8236,8 +8428,8 @@
         const nav2Fail = hasExtra(FAIL_EXTRA_BIT.NAV2) || gia2Fail || gdu2Fail;
         const gs1Fail  = hasLru(FAIL_LRU_BIT.GS1) || gia1Fail || nav1Fail;
         const gs2Fail  = hasLru(FAIL_LRU_BIT.GS2) || gia2Fail || nav2Fail;
-        const gps1Fail = hasLru(FAIL_LRU_BIT.GPS1) || gia1Fail || legGps1 > 0;
-        const gps2Fail = hasLru(FAIL_LRU_BIT.GPS2) || gia2Fail || legGps2 > 0;
+        const gps1Fail = hasLru(FAIL_LRU_BIT.GPS1) || gia1Fail || legGps1 > 0 || extCbGp1 >= 0.5 || simPartialGps >= 1;
+        const gps2Fail = hasLru(FAIL_LRU_BIT.GPS2) || gia2Fail || legGps2 > 0 || extCbGp2 >= 0.5 || simPartialGps >= 1;
         const gpsBothFail = gps1Fail && gps2Fail;
         const activeGps = !gps1Fail ? 1 : (!gps2Fail ? 2 : 0);
 
@@ -8337,6 +8529,8 @@
 
         // Compute effective 21-bit LRU status mask for Aux - System Status & Telemetry
         let effectiveLruMask = rawLruMask;
+        if (gia1Fail) effectiveLruMask |= FAIL_LRU_BIT.GIA1;
+        if (gia2Fail) effectiveLruMask |= FAIL_LRU_BIT.GIA2;
         if (com1Fail) effectiveLruMask |= FAIL_LRU_BIT.COM1;
         if (com2Fail) effectiveLruMask |= FAIL_LRU_BIT.COM2;
         if (gps1Fail) effectiveLruMask |= FAIL_LRU_BIT.GPS1;
@@ -8357,6 +8551,8 @@
             gdu1Fail: gdu1Fail,
             gdu2Fail: gdu2Fail,
             gea1Fail: gea1Fail,
+            injectedGia1Fail: injectedGia1Fail,
+            injectedGia2Fail: injectedGia2Fail,
             gia1Fail: gia1Fail,
             gia2Fail: gia2Fail,
             gma1Fail: gma1Fail,
@@ -9132,7 +9328,8 @@
         if (menuSys && typeof menuSys.addMenu === 'function') {
             const revRoot = new pfdMod.RootMenu(menuSys, mfd.controlPublisher, mfd.g1000ControlPublisher, bus);
             revRoot.getItem(0).label.set('Engine');
-            revRoot.getItem(0).handler = function () { menuSys.pushMenu('engine-menu'); };
+            const revEngHandler = function () { triggerAircraftEngineSoftkey(menuSys, revEngHandler); };
+            revRoot.getItem(0).handler = revEngHandler;
             if (pfdMod.PFDUserSettings && pfdMod.PfdMapLayoutSettingMode) {
                 const mapLayoutSetting = pfdMod.PFDUserSettings.getManager(bus).getSetting('mapLayout');
                 revRoot.getItem(2).handler = function () {
@@ -9531,9 +9728,9 @@
                 pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, 'On');
             }
 
-            // 3. GIA1 / GIA2, GEA1, GTX1
-            pubSystemStateIfChanged(pub, 'gia1', 'avionicscomputer_state_1', 1, eff.gia1Fail ? 'Failed' : 'On');
-            pubSystemStateIfChanged(pub, 'gia2', 'avionicscomputer_state_2', 2, eff.gia2Fail ? 'Failed' : 'On');
+            // 3. GIA1 / GIA2, GEA1, GTX1 (only assert GIA1/2 bus overrides from our Instructor Station mask so native aircraft CBs are never overwritten)
+            pubSystemStateIfChanged(pub, 'gia1', 'avionicscomputer_state_1', 1, eff.injectedGia1Fail ? 'Failed' : 'On');
+            pubSystemStateIfChanged(pub, 'gia2', 'avionicscomputer_state_2', 2, eff.injectedGia2Fail ? 'Failed' : 'On');
             pubSystemStateIfChanged(pub, 'gea1', 'engineairframe_state', 1, eff.gea1Fail ? 'Failed' : 'On');
             pubSystemStateIfChanged(pub, 'xpdr', 'transponder_state', 1, eff.gtx1Fail ? 'Failed' : 'On');
 
@@ -9809,14 +10006,21 @@
                 } catch (e) {}
 
                 // Guard against stock BasicAvionicsSystem initialization timers overwriting active failures
+                // AND observe native aircraft GIA1/GIA2 state transitions (circuit breakers / electrical failures)
                 const guardTopics = ['adc_state', 'ahrs_state', 'avionicscomputer_state_1', 'avionicscomputer_state_2', 'engineairframe_state', 'transponder_state'];
                 for (let g = 0; g < guardTopics.length; g++) {
                     (function (tName) {
                         try {
                             sub.on(tName).handle(function (st) {
-                                if (failureRuntime.applyingBusGuard || !st || st.current === 'Off') return;
+                                if (failureRuntime.applyingBusGuard || !st) return;
+                                if (tName === 'avionicscomputer_state_1') {
+                                    failureRuntime.extGia1State = st.current || 'On';
+                                } else if (tName === 'avionicscomputer_state_2') {
+                                    failureRuntime.extGia2State = st.current || 'On';
+                                }
+                                if (st.current === 'Off') return;
                                 const eff = computeEffectiveAvionicsFailureState();
-                                if (eff.effectiveLruMask !== 0 || eff.rawExtraMask !== 0) {
+                                if (eff.rawLruMask !== 0 || eff.rawExtraMask !== 0) {
                                     failureRuntime.lastStateSig = '';
                                     applyAvionicsFailureStateToDisplay(eff);
                                 }
@@ -10156,8 +10360,8 @@
                 if (binder && binder.menuSystem) {
                     installEasyUsabilityMenuHooks(binder.menuSystem);
                 }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 800);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 800);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 810);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 810);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }
