@@ -1,6 +1,6 @@
 /**
  * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
- * Version: 2.2.1 (Build 821)
+ * Version: 2.2.2 (Build 822)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
  * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
@@ -20,7 +20,7 @@
 
     const shouldInstallG1000Enhancements = !window.__WTG1000_NXI_ENHANCEMENTS_VER__;
     if (shouldInstallG1000Enhancements) {
-        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 821;
+        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 822;
     }
 
     // =========================================================================
@@ -3434,17 +3434,62 @@
             }
             const orig = plan.originAirport || '';
             const dest = plan.destinationAirport || '';
-            if (!orig && !dest && enrouteIcaos.length === 0) {
+            const pd = plan.procedureDetails || {};
+            const visAppr = (typeof plan.getUserData === 'function' ? plan.getUserData('visual_approach') : '') || '';
+            const apprUd = (typeof plan.getUserData === 'function' ? plan.getUserData('approach_details') : null) || null;
+            let hasApproachSeg = false;
+            try {
+                for (const s of plan.segmentsOfType(sdk.FlightPlanSegmentType.Approach)) {
+                    if (s && s.legs && s.legs.length > 0) { hasApproachSeg = true; break; }
+                }
+            } catch (e) {}
+
+            const depIdx = typeof pd.departureIndex === 'number' ? pd.departureIndex : -1;
+            const arrIdx = typeof pd.arrivalIndex === 'number' ? pd.arrivalIndex : -1;
+            const appIdx = typeof pd.approachIndex === 'number' ? pd.approachIndex : -1;
+            const origRwyDesig = (pd.originRunway && pd.originRunway.designation) ? String(pd.originRunway.designation) : '';
+            const destRwyDesig = (pd.destinationRunway && pd.destinationRunway.designation) ? String(pd.destinationRunway.designation) : '';
+            const visualRwyDesig = String(visAppr || (appIdx < 0 && hasApproachSeg ? destRwyDesig : '') || '').trim();
+
+            const procTags = [];
+            if (depIdx >= 0) procTags.push('SID');
+            if (arrIdx >= 0) procTags.push('STAR');
+            if (appIdx >= 0 || visualRwyDesig) procTags.push('APR');
+
+            const procedures = {
+                origRwyDesig: origRwyDesig,
+                destRwyDesig: destRwyDesig,
+                depFacilityIcao: pd.departureFacilityIcao || orig,
+                depIndex: depIdx,
+                depRunwayIndex: typeof pd.departureRunwayIndex === 'number' ? pd.departureRunwayIndex : -1,
+                depTransitionIndex: typeof pd.departureTransitionIndex === 'number' ? pd.departureTransitionIndex : -1,
+                arrFacilityIcao: pd.arrivalFacilityIcao || dest,
+                arrIndex: arrIdx,
+                arrRunwayTransitionIndex: typeof pd.arrivalRunwayTransitionIndex === 'number' ? pd.arrivalRunwayTransitionIndex : -1,
+                arrTransitionIndex: typeof pd.arrivalTransitionIndex === 'number' ? pd.arrivalTransitionIndex : -1,
+                appFacilityIcao: pd.approachFacilityIcao || dest,
+                appIndex: appIdx,
+                appTransitionIndex: typeof pd.approachTransitionIndex === 'number' ? pd.approachTransitionIndex : -1,
+                visualRunwayDesig: visualRwyDesig,
+                appName: (apprUd && apprUd.name) ? String(apprUd.name) : '',
+                tags: procTags
+            };
+
+            const hasAnyProc = procTags.length > 0;
+            if (!orig && !dest && enrouteIcaos.length === 0 && !hasAnyProc) {
                 return null;
             }
             const firstIdent = orig ? sdk.ICAO.getIdent(orig).trim() : (enrouteIcaos[0] ? sdk.ICAO.getIdent(enrouteIcaos[0]).trim() : '----');
-            const lastIdent = dest ? sdk.ICAO.getIdent(dest).trim() : (enrouteIcaos.length > 0 ? sdk.ICAO.getIdent(enrouteIcaos[enrouteIcaos.length - 1]).trim() : '----');
+            const destForTitle = dest || procedures.appFacilityIcao || '';
+            const lastIdent = destForTitle ? sdk.ICAO.getIdent(destForTitle).trim() : (enrouteIcaos.length > 0 ? sdk.ICAO.getIdent(enrouteIcaos[enrouteIcaos.length - 1]).trim() : '----');
             const record = {
                 id: 'FPL-' + Date.now(),
                 title: firstIdent + ' \u2192 ' + lastIdent,
                 originIcao: orig,
                 destIcao: dest,
                 enrouteIcaos: enrouteIcaos,
+                procedures: procedures,
+                totalLegs: plan.length || 0,
                 savedAt: Date.now()
             };
             const list = loadStoredFlightPlans();
@@ -3473,13 +3518,45 @@
             if (invert) {
                 enrList.reverse();
             }
+            const proc = (!invert && record.procedures && typeof record.procedures === 'object') ? record.procedures : null;
+            const matchRwy = function (fac, desig) {
+                try {
+                    if (fac && desig && sdk.RunwayUtils && typeof sdk.RunwayUtils.matchOneWayRunwayFromDesignation === 'function') {
+                        return sdk.RunwayUtils.matchOneWayRunwayFromDesignation(fac, desig);
+                    }
+                } catch (e) {}
+                return undefined;
+            };
 
+            let origFac = null;
             if (origIcao && isSelectableWaypointIcao(origIcao)) {
-                const origFac = await loader.getFacility(sdk.ICAO.getFacilityType(origIcao), origIcao);
-                if (origFac && 'bestApproach' in origFac) {
-                    submenuFms.setOrigin(origFac);
+                origFac = await loader.getFacility(sdk.ICAO.getFacilityType(origIcao), origIcao);
+                if (origFac && ('bestApproach' in origFac || 'runways' in origFac)) {
+                    const origRwy = proc ? matchRwy(origFac, proc.origRwyDesig) : undefined;
+                    submenuFms.setOrigin(origFac, origRwy);
                 }
             }
+
+            // Restore Departure (SID) when not inverted
+            if (proc && proc.depIndex >= 0 && typeof submenuFms.insertDeparture === 'function') {
+                try {
+                    const depIcao = proc.depFacilityIcao || origIcao;
+                    const depFac = (origFac && origFac.icao === depIcao)
+                        ? origFac
+                        : (depIcao ? await loader.getFacility(sdk.FacilityType.Airport, depIcao) : null);
+                    if (depFac) {
+                        const depRwy = matchRwy(depFac, proc.origRwyDesig);
+                        await Promise.resolve(submenuFms.insertDeparture(
+                            depFac,
+                            proc.depIndex,
+                            proc.depRunwayIndex !== undefined ? proc.depRunwayIndex : -1,
+                            proc.depTransitionIndex !== undefined ? proc.depTransitionIndex : -1,
+                            depRwy
+                        ));
+                    }
+                } catch (e) {}
+            }
+
             const plan = submenuFms.getPrimaryFlightPlan();
             const firstEnr = plan.segmentsOfType(sdk.FlightPlanSegmentType.Enroute).next().value;
             if (firstEnr) {
@@ -3495,12 +3572,71 @@
                     }
                 }
             }
+
+            let destFac = null;
             if (destIcao && isSelectableWaypointIcao(destIcao)) {
-                const destFac = await loader.getFacility(sdk.ICAO.getFacilityType(destIcao), destIcao);
-                if (destFac && 'bestApproach' in destFac) {
-                    submenuFms.setDestination(destFac);
+                destFac = await loader.getFacility(sdk.ICAO.getFacilityType(destIcao), destIcao);
+                if (destFac && ('bestApproach' in destFac || 'runways' in destFac)) {
+                    const destRwy = proc ? matchRwy(destFac, proc.destRwyDesig) : undefined;
+                    submenuFms.setDestination(destFac, destRwy);
                 }
             }
+
+            // Restore Arrival (STAR) when not inverted
+            if (proc && proc.arrIndex >= 0 && typeof submenuFms.insertArrival === 'function') {
+                try {
+                    const arrIcao = proc.arrFacilityIcao || destIcao;
+                    const arrFac = (destFac && destFac.icao === arrIcao)
+                        ? destFac
+                        : (arrIcao ? await loader.getFacility(sdk.FacilityType.Airport, arrIcao) : null);
+                    if (arrFac) {
+                        const arrRwy = matchRwy(arrFac, proc.destRwyDesig);
+                        await Promise.resolve(submenuFms.insertArrival(
+                            arrFac,
+                            proc.arrIndex,
+                            proc.arrRunwayTransitionIndex !== undefined ? proc.arrRunwayTransitionIndex : -1,
+                            proc.arrTransitionIndex !== undefined ? proc.arrTransitionIndex : -1,
+                            arrRwy
+                        ));
+                    }
+                } catch (e) {}
+            }
+
+            // Restore Approach (Instrument or Visual) when not inverted
+            if (proc && (proc.appIndex >= 0 || proc.visualRunwayDesig) && typeof submenuFms.insertApproach === 'function') {
+                try {
+                    const appIcao = proc.appFacilityIcao || destIcao;
+                    const appFac = (destFac && destFac.icao === appIcao)
+                        ? destFac
+                        : (appIcao ? await loader.getFacility(sdk.FacilityType.Airport, appIcao) : null);
+                    if (appFac) {
+                        if (proc.appIndex >= 0) {
+                            await Promise.resolve(submenuFms.insertApproach(
+                                appFac,
+                                proc.appIndex,
+                                proc.appTransitionIndex !== undefined ? proc.appTransitionIndex : -1
+                            ));
+                        } else if (proc.visualRunwayDesig) {
+                            const visRwy = matchRwy(appFac, proc.visualRunwayDesig);
+                            if (visRwy) {
+                                await Promise.resolve(submenuFms.insertApproach(
+                                    appFac,
+                                    -1,
+                                    -1,
+                                    visRwy.direction,
+                                    visRwy.runwayDesignator
+                                ));
+                            }
+                        }
+                    }
+                } catch (e) {}
+            }
+
+            try {
+                if (typeof plan.calculate === 'function') {
+                    await plan.calculate();
+                }
+            } catch (e) {}
             publishFlightPlanDiagnostics();
             return true;
         } catch (e) {
@@ -5761,11 +5897,15 @@
             getInfoBoxTitle() { return 'Flight Plan Info'; }
             getInfoBoxLines(cur) {
                 if (!cur || !cur.rec) {
-                    return [['Departure', '______'], ['Destination', '______'], ['Total Waypoints', '0']];
+                    return [['Departure', '______'], ['Destination', '______'], ['Procedures', 'None'], ['Total Waypoints', '0']];
                 }
                 const orig = cur.rec.originIcao ? sdk.ICAO.getIdent(cur.rec.originIcao).trim() : '______';
                 const dst = cur.rec.destIcao ? sdk.ICAO.getIdent(cur.rec.destIcao).trim() : '______';
-                return [['Departure', orig], ['Destination', dst], ['Total Waypoints', String(cur.wptCnt)]];
+                const proc = cur.rec.procedures;
+                const procLabel = (proc && Array.isArray(proc.tags) && proc.tags.length > 0)
+                    ? (proc.appName ? (proc.tags.join('/') + ' (' + proc.appName + ')') : proc.tags.join(' / '))
+                    : 'None';
+                return [['Departure', orig], ['Destination', dst], ['Procedures', procLabel], ['Total Waypoints', String(cur.wptCnt)]];
             }
             getBottomPrompt() { return 'ENT: Activate  •  MENU: Catalog Options  •  CLR: Delete'; }
             getEmptyMessage() { return 'No stored flight plans (Press New or MENU to store)'; }
@@ -5776,8 +5916,12 @@
             refreshRows() {
                 const stored = loadStoredFlightPlans();
                 this.rows = stored.map(function (rec, idx) {
-                    const wptCnt = (rec.originIcao ? 1 : 0) + (Array.isArray(rec.enrouteIcaos) ? rec.enrouteIcaos.length : 0) + (rec.destIcao ? 1 : 0);
-                    return { rec: rec, wptCnt: wptCnt, left: String(idx + 1).padStart(2, ' ') + '   ' + rec.title, right: String(wptCnt) };
+                    const baseCnt = (rec.originIcao ? 1 : 0) + (Array.isArray(rec.enrouteIcaos) ? rec.enrouteIcaos.length : 0) + (rec.destIcao ? 1 : 0);
+                    const wptCnt = Math.max(baseCnt, Number(rec.totalLegs) || 0);
+                    const tagStr = (rec.procedures && Array.isArray(rec.procedures.tags) && rec.procedures.tags.length > 0)
+                        ? (' [' + rec.procedures.tags.join('/') + ']')
+                        : '';
+                    return { rec: rec, wptCnt: wptCnt, left: String(idx + 1).padStart(2, ' ') + '   ' + rec.title + tagStr, right: String(wptCnt) };
                 });
                 if (this.selectedIdx >= this.rows.length) this.selectedIdx = Math.max(0, this.rows.length - 1);
                 this.renderDomRows();
@@ -5785,7 +5929,7 @@
             onRowEnter(row) {
                 if (!row || !row.rec) return false;
                 const self = this;
-                activateStoredFlightPlanRecord(row.rec, false).then(function () {
+                this._lastActivatePromise = activateStoredFlightPlanRecord(row.rec, false).then(function () {
                     self.props.viewService.open('FPLPage');
                 });
                 return true;
@@ -10515,8 +10659,7 @@
         const st = document.createElement('style');
         st.id = 'wt-navcom-green-styles';
         st.textContent = [
-            /* Authentic Garmin G1000 NXi green (#00ff00) on the active transmitting COM frequency (full stock 24px size preserved) */
-            '.navcom-freqactive.transmit-selected,',
+            /* Authentic Garmin G1000 NXi green (#00ff00) exclusively on the pilot's active transmitting COM radio */
             '#NavComBox #Right .navcom-freqactive.wt-com-tx-active {',
             '  color: #00ff00 !important;',
             '}',
@@ -10573,15 +10716,42 @@
             let tx2 = false;
             try {
                 if (typeof SimVar !== 'undefined') {
-                    tx1 = Number(SimVar.GetSimVarValue('COM TRANSMIT:1', 'Bool') || 0) > 0;
-                    tx2 = Number(SimVar.GetSimVarValue('COM TRANSMIT:2', 'Bool') || 0) > 0;
+                    const rawTx1 = Number(SimVar.GetSimVarValue('COM TRANSMIT:1', 'Bool') || 0) > 0;
+                    const rawTx2 = Number(SimVar.GetSimVarValue('COM TRANSMIT:2', 'Bool') || 0) > 0;
+                    const rawPtt = SimVar.GetSimVarValue('PILOT TRANSMITTER TYPE', 'Enum');
+                    const hasPtt = (rawPtt !== undefined && rawPtt !== null && !isNaN(Number(rawPtt)));
+                    const pilotTxType = hasPtt ? Math.round(Number(rawPtt)) : -1;
+                    // Guarantee mutually exclusive pilot TX selection:
+                    // When copilot TX remains on COM2 while pilot switches back to COM1 TX only, MSFS reports
+                    // both COM TRANSMIT:1=1 and COM TRANSMIT:2=1; PILOT TRANSMITTER TYPE (0=COM1, 1=COM2) breaks the tie cleanly.
+                    if (rawTx1 && !rawTx2) {
+                        tx1 = true;
+                        tx2 = false;
+                    } else if (!rawTx1 && rawTx2) {
+                        tx1 = false;
+                        tx2 = true;
+                    } else if (rawTx1 && rawTx2) {
+                        if (pilotTxType === 0) {
+                            tx1 = true;
+                            tx2 = false;
+                        } else if (pilotTxType === 1) {
+                            tx1 = false;
+                            tx2 = true;
+                        } else {
+                            tx1 = true;
+                            tx2 = false;
+                        }
+                    }
                 }
             } catch (e) {}
             if (!tx1 && !tx2) {
                 const a1 = rows[0].querySelector && rows[0].querySelector('.navcom-freqactive');
                 const a2 = rows[1].querySelector && rows[1].querySelector('.navcom-freqactive');
-                if (a1 && a1.classList && a1.classList.contains('transmit-selected')) tx1 = true;
-                else if (a2 && a2.classList && a2.classList.contains('transmit-selected')) tx2 = true;
+                if (a1 && a1.classList && a1.classList.contains('transmit-selected') && !(a2 && a2.classList && a2.classList.contains('transmit-selected'))) {
+                    tx1 = true;
+                } else if (a2 && a2.classList && a2.classList.contains('transmit-selected') && !(a1 && a1.classList && a1.classList.contains('transmit-selected'))) {
+                    tx2 = true;
+                }
             }
 
             // Highlight active transmitting COM frequency in Garmin green (#00ff00)
@@ -10679,7 +10849,7 @@
             }
         } catch (e) {}
         if (typeof setInterval === 'function') {
-            setInterval(syncNavComGreenDisplay, 500);
+            setInterval(syncNavComGreenDisplay, 250);
         }
         if (typeof setTimeout === 'function') {
             setTimeout(syncNavComGreenDisplay, 300);
@@ -10757,8 +10927,8 @@
                 if (binder && binder.menuSystem) {
                     installEasyUsabilityMenuHooks(binder.menuSystem);
                 }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 821);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 821);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 822);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 822);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

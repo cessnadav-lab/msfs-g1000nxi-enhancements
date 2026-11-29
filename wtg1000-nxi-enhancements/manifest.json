@@ -6,14 +6,14 @@
     "title":  "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer":  "Garmin / Working Title",
     "creator":  "Community Real-World IFR Enhancement",
-    "package_version":  "2.2.1",
+    "package_version":  "2.2.2",
     "minimum_game_version":  "1.36.2",
     "release_notes":  {
                           "neutral":  {
-                                          "LastUpdate":  "v2.2.1 (Build 821): Matches authentic Garmin G1000 NXi COMM Frequency Identification box layout Ã¢â‚¬â€ keeps COM1/COM2 frequencies at full stock size with active TX COM in green (#00ff00) and displays the tuned station name (e.g. KPAE TOWER, KAWO CTAF, EMERGENCY) in a separate dedicated green-text box directly beneath the COM header on PFD, MFD Map pages, and MFD Reversionary mode. Includes v2.2.0 RAIM Auto-MAPt and live FPL ETA plus all v2.1.0 fixes (#1, #2, #3).",
+                                          "LastUpdate":  "v2.2.2 (Build 822): Fixes GitHub Issues #4, #5, and #6. (#4) Resolves exclusive pilot COM TX selection via PILOT TRANSMITTER TYPE so COM2 immediately reverts to white when selecting COM1 TX only even if copilot TX remains on COM2. (#5) Stored Flight Plan Catalog now saves and restores complete procedures (SID, STAR, Instrument/Visual Approaches, Runways, and Transitions). (#6) Displays tuned COM station ident/type in a separate dedicated green-text box directly beneath the COM header while keeping COM1/COM2 frequencies at full stock size.",
                                           "OlderHistory":  ""
                                       }
                       },
     "package_order_hint":  "NONE",
-    "total_package_size":  "00000000000000587732"
+    "total_package_size":  "00000000000000597584"
 }

@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.1` / `Build 821`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.2` / `Build 822`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.1.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.2.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -48,10 +48,14 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.1` (`Build 821`)
+## Release Notes — `v2.2.2` (`Build 822`)
 
-### What's New in `v2.2.1`
-- **Authentic Separate COMM Frequency Identification Box (PFD & MFD)**:
+### What's New in `v2.2.2`
+- **Exclusive Pilot COM TX Green Highlight (#4)**:
+  - Removed the stock `.transmit-selected` CSS fallback and resolved exclusive pilot TX selection via `COM TRANSMIT:1`, `COM TRANSMIT:2`, and `PILOT TRANSMITTER TYPE` (`0` = COM1, `1` = COM2) so COM2 immediately reverts to white when selecting COM1 TX only (even on audio panels where copilot TX stays on COM2).
+- **Stored Flight Plan Catalog Preserves Full Procedures (#5)**:
+  - `FPL – Flight Plan Catalog` now saves and restores complete flight plan procedures (**Departure SID**, **Arrival STAR**, **Instrument & Visual Approaches**, **Runways**, and **Transitions**), displays saved procedure tags (`[SID/STAR/APR]`) and procedure waypoint counts in the catalog, and cleanly inverts Origin/Enroute/Destination on `Activate Inverted`.
+- **Authentic Separate COMM Frequency Identification Box (#6)**:
   - Keeps `COM1` and `COM2` frequencies at full stock `24px` size with the active transmitting COM frequency rendered in authentic **Garmin green (`#00ff00`)**.
   - Displays the tuned active COM station identifier and full facility type (e.g., **`KPAE TOWER`**, **`KAWO CTAF`**, **`KPAE ATIS`**, **`KPAE GROUND`**, **`EMERGENCY`** on `121.500`) in centered green inside a **separate dedicated dark box directly underneath the COM header** on PFD, MFD Map pages, and MFD Reversionary mode (auto-hiding on full-height MFD menu pages like FPL/AUX so it never covers page headers, and deferring to 3rd-party aircraft that draw their own COM ident).
 - **RAIM Prediction Auto-Defaults to Loaded Approach `MAPt` & Live FPL ETA** (`v2.2.0`):
@@ -108,7 +112,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.1.zip` from GitHub Releases and extract it.
+2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.2.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -122,7 +126,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.1\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.2\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).
