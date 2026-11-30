@@ -1,6 +1,6 @@
 /**
  * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
- * Version: 2.2.2 (Build 822)
+ * Version: 2.2.3 (Build 823)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
  * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
@@ -20,7 +20,7 @@
 
     const shouldInstallG1000Enhancements = !window.__WTG1000_NXI_ENHANCEMENTS_VER__;
     if (shouldInstallG1000Enhancements) {
-        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 822;
+        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 823;
     }
 
     // =========================================================================
@@ -810,6 +810,73 @@
     const NEAREST_RADIUS_METERS = 370400; // 200 NM
     const RECENT_STORAGE_KEY = 'WTG1000_NXI_RECENT_WAYPOINTS_V1';
 
+    // --- Cross-Session Persistent Storage (MSFS Native DataStorage + localStorage Fallback) ---
+    function hasMsfsDataStorage() {
+        try {
+            if (typeof GetStoredData === 'function' && typeof SetStoredData === 'function') {
+                if (typeof GetDataStorage === 'function') {
+                    return Boolean(GetDataStorage());
+                }
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function persistReadRaw(key) {
+        try {
+            if (hasMsfsDataStorage()) {
+                const val = GetStoredData(key);
+                if (typeof val === 'string' && val.length > 0) {
+                    return val;
+                }
+            }
+        } catch (e) {}
+        try {
+            if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+                const val = localStorage.getItem(key);
+                if (typeof val === 'string' && val.length > 0) {
+                    return val;
+                }
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function persistWriteRaw(key, value) {
+        const str = String(value == null ? '' : value);
+        let wroteDataStore = false;
+        try {
+            if (hasMsfsDataStorage()) {
+                SetStoredData(key, str);
+                wroteDataStore = true;
+            }
+        } catch (e) {}
+        try {
+            if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+                localStorage.setItem(key, str);
+            }
+        } catch (e) {}
+        return wroteDataStore;
+    }
+
+    function persistDeleteRaw(key) {
+        try {
+            if (hasMsfsDataStorage()) {
+                if (typeof DeleteStoredData === 'function') {
+                    DeleteStoredData(key);
+                } else {
+                    SetStoredData(key, '');
+                }
+            }
+        } catch (e) {}
+        try {
+            if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+                localStorage.removeItem(key);
+            }
+        } catch (e) {}
+    }
+
     const isMfdContext = !!window.g1000nximfd;
     const isPfdContext = !!window.g1000nxipfd && !isMfdContext;
 
@@ -925,29 +992,27 @@
 
     function loadRecentFromStorage() {
         try {
-            if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
-                const raw = localStorage.getItem(RECENT_STORAGE_KEY);
-                if (raw) {
-                    const parsed = JSON.parse(raw);
-                    if (Array.isArray(parsed)) {
-                        const merged = [];
-                        const seen = new Set();
-                        for (let i = 0; i < parsed.length; i++) {
-                            const ic = parsed[i];
-                            if (isSelectableWaypointIcao(ic) && !seen.has(ic)) {
-                                seen.add(ic);
-                                merged.push(ic);
-                            }
+            const raw = persistReadRaw(RECENT_STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) {
+                    const merged = [];
+                    const seen = new Set();
+                    for (let i = 0; i < parsed.length; i++) {
+                        const ic = parsed[i];
+                        if (isSelectableWaypointIcao(ic) && !seen.has(ic)) {
+                            seen.add(ic);
+                            merged.push(ic);
                         }
-                        for (let i = 0; i < recentIcaos.length; i++) {
-                            const ic = recentIcaos[i];
-                            if (isSelectableWaypointIcao(ic) && !seen.has(ic)) {
-                                seen.add(ic);
-                                merged.push(ic);
-                            }
-                        }
-                        recentIcaos = merged.slice(0, MAX_RECENT_WAYPOINTS);
                     }
+                    for (let i = 0; i < recentIcaos.length; i++) {
+                        const ic = recentIcaos[i];
+                        if (isSelectableWaypointIcao(ic) && !seen.has(ic)) {
+                            seen.add(ic);
+                            merged.push(ic);
+                        }
+                    }
+                    recentIcaos = merged.slice(0, MAX_RECENT_WAYPOINTS);
                 }
             }
         } catch (e) {}
@@ -955,9 +1020,7 @@
 
     function saveRecentToStorage() {
         try {
-            if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
-                localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(recentIcaos));
-            }
+            persistWriteRaw(RECENT_STORAGE_KEY, JSON.stringify(recentIcaos));
         } catch (e) {}
     }
 
@@ -3138,6 +3201,9 @@
     const USER_WPTS_STORAGE_KEY = 'WTG1000_NXI_USER_WPTS_V1';
     const TEMP_USER_WPTS_STORAGE_KEY = 'WTG1000_NXI_TEMP_USER_WPTS_V1';
     const STORED_FPLS_STORAGE_KEY = 'WTG1000_NXI_STORED_FPLS_V1';
+    const STORED_FPLS_INDEX_KEY = 'WTG1000_NXI_STORED_FPLS_IDX_V1';
+    const STORED_FPL_ITEM_PREFIX = 'WTG1000_NXI_STORED_FPL_';
+    let storedFplIdSeq = 0;
     const facilityDirectory = new Map(); // icao -> { icao, ident, name, nameUpper, city, cityUpper, lat, lon, facType, frequencies, runways }
 
     function cleanTranslatedStr(raw) {
@@ -3334,11 +3400,10 @@
         return userFac;
     }
 
-    // --- Persisted User Waypoints (Item #11) ---
+    // --- Persisted User Waypoints (Item #11 — backed by MSFS DataStorage + localStorage fallback) ---
     function loadStoredUserWaypoints() {
         try {
-            if (typeof localStorage === 'undefined') return [];
-            const raw = localStorage.getItem(USER_WPTS_STORAGE_KEY);
+            const raw = persistReadRaw(USER_WPTS_STORAGE_KEY);
             if (!raw) return [];
             const arr = JSON.parse(raw);
             return Array.isArray(arr) ? arr : [];
@@ -3349,9 +3414,8 @@
 
     function saveStoredUserWaypoints(list) {
         try {
-            if (typeof localStorage !== 'undefined') {
-                localStorage.setItem(USER_WPTS_STORAGE_KEY, JSON.stringify(list.slice(0, 100)));
-            }
+            const trimmed = Array.isArray(list) ? list.slice(0, 100) : [];
+            persistWriteRaw(USER_WPTS_STORAGE_KEY, JSON.stringify(trimmed));
         } catch (e) {}
     }
 
@@ -3394,14 +3458,46 @@
         refreshUserWaypoints(null, null);
     }
 
-    // --- Stored Flight Plans (Item #10) ---
+    // --- Stored Flight Plans (Item #10 — MSFS DataStorage per-plan keys + localStorage fallback) ---
+    function readStoredFlightPlanIndexIds() {
+        try {
+            const idxRaw = persistReadRaw(STORED_FPLS_INDEX_KEY);
+            if (idxRaw === null) return null;
+            const parsed = JSON.parse(idxRaw);
+            if (!Array.isArray(parsed)) return null;
+            return parsed.filter(function (id) { return typeof id === 'string' && id.length > 0; });
+        } catch (e) {
+            return null;
+        }
+    }
+
     function loadStoredFlightPlans() {
         try {
-            if (typeof localStorage === 'undefined') return [];
-            const raw = localStorage.getItem(STORED_FPLS_STORAGE_KEY);
-            if (!raw) return [];
-            const arr = JSON.parse(raw);
-            return Array.isArray(arr) ? arr : [];
+            const ids = readStoredFlightPlanIndexIds();
+            if (ids !== null) {
+                const loaded = [];
+                for (let i = 0; i < ids.length; i++) {
+                    try {
+                        const itemRaw = persistReadRaw(STORED_FPL_ITEM_PREFIX + ids[i]);
+                        if (!itemRaw) continue;
+                        const rec = JSON.parse(itemRaw);
+                        if (rec && typeof rec === 'object') {
+                            if (!rec.id) rec.id = ids[i];
+                            loaded.push(rec);
+                        }
+                    } catch (eItem) {}
+                }
+                return loaded;
+            }
+            // Legacy single-key migration (pre-v2.2.3 localStorage or single-key backup)
+            const legacyRaw = persistReadRaw(STORED_FPLS_STORAGE_KEY);
+            if (!legacyRaw) return [];
+            const arr = JSON.parse(legacyRaw);
+            if (!Array.isArray(arr)) return [];
+            if (arr.length > 0) {
+                saveStoredFlightPlans(arr);
+            }
+            return arr;
         } catch (e) {
             return [];
         }
@@ -3409,11 +3505,54 @@
 
     function saveStoredFlightPlans(list) {
         try {
-            if (typeof localStorage !== 'undefined') {
-                localStorage.setItem(STORED_FPLS_STORAGE_KEY, JSON.stringify(list.slice(0, 99)));
+            const prevIds = readStoredFlightPlanIndexIds() || [];
+            const trimmed = Array.isArray(list) ? list.slice(0, 99) : [];
+            const nextIds = [];
+            const nextIdSet = new Set();
+            for (let i = 0; i < trimmed.length; i++) {
+                const rec = trimmed[i];
+                if (!rec || typeof rec !== 'object') continue;
+                if (!rec.id || typeof rec.id !== 'string' || nextIdSet.has(rec.id)) {
+                    rec.id = 'FPL-' + Date.now() + '-' + (++storedFplIdSeq);
+                }
+                nextIdSet.add(rec.id);
+                nextIds.push(rec.id);
+                persistWriteRaw(STORED_FPL_ITEM_PREFIX + rec.id, JSON.stringify(rec));
             }
+            persistWriteRaw(STORED_FPLS_INDEX_KEY, JSON.stringify(nextIds));
+            // Clean up any removed or pruned flight plan keys so DataStorage stays compact
+            for (let i = 0; i < prevIds.length; i++) {
+                if (!nextIdSet.has(prevIds[i])) {
+                    persistDeleteRaw(STORED_FPL_ITEM_PREFIX + prevIds[i]);
+                }
+            }
+            // Keep localStorage legacy mirror in sync for in-session diagnostics; avoid duplicating in DataStorage
+            try {
+                if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+                    localStorage.setItem(STORED_FPLS_STORAGE_KEY, JSON.stringify(trimmed));
+                }
+            } catch (eLs) {}
+            try {
+                if (hasMsfsDataStorage() && typeof DeleteStoredData === 'function') {
+                    DeleteStoredData(STORED_FPLS_STORAGE_KEY);
+                }
+            } catch (eDel) {}
         } catch (e) {}
     }
+
+    try {
+        window.__WTG1000_PERSIST_HELPER__ = {
+            hasMsfsDataStorage: hasMsfsDataStorage,
+            loadStoredFlightPlans: loadStoredFlightPlans,
+            saveStoredFlightPlans: saveStoredFlightPlans,
+            loadStoredUserWaypoints: loadStoredUserWaypoints,
+            saveStoredUserWaypoints: saveStoredUserWaypoints,
+            loadRecentFromStorage: loadRecentFromStorage,
+            saveRecentToStorage: saveRecentToStorage,
+            INDEX_KEY: STORED_FPLS_INDEX_KEY,
+            ITEM_PREFIX: STORED_FPL_ITEM_PREFIX
+        };
+    } catch (e) {}
 
     function storeCurrentPrimaryFlightPlan() {
         if (!submenuFms || typeof submenuFms.hasPrimaryFlightPlan !== 'function' || !submenuFms.hasPrimaryFlightPlan()) {
@@ -3483,7 +3622,7 @@
             const destForTitle = dest || procedures.appFacilityIcao || '';
             const lastIdent = destForTitle ? sdk.ICAO.getIdent(destForTitle).trim() : (enrouteIcaos.length > 0 ? sdk.ICAO.getIdent(enrouteIcaos[enrouteIcaos.length - 1]).trim() : '----');
             const record = {
-                id: 'FPL-' + Date.now(),
+                id: 'FPL-' + Date.now() + '-' + (++storedFplIdSeq),
                 title: firstIdent + ' \u2192 ' + lastIdent,
                 originIcao: orig,
                 destIcao: dest,
@@ -7364,6 +7503,13 @@
     }
         if (!binder) return;
         restorePersistedUserWaypointsToRepo();
+        if (typeof setTimeout === 'function') {
+            // Re-check once after Coherent DataStorage finishes attaching on slower aircraft loads
+            setTimeout(function () {
+                restorePersistedUserWaypointsToRepo();
+                loadRecentFromStorage();
+            }, 1500);
+        }
         if (binder.bus) {
             try {
                 binder.bus.getSubscriber().on('wt_ct182t_user_fac_sync').handle(function (msg) {
@@ -10927,8 +11073,8 @@
                 if (binder && binder.menuSystem) {
                     installEasyUsabilityMenuHooks(binder.menuSystem);
                 }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 822);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 822);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 823);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 823);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

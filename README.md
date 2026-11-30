@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.2` / `Build 822`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.3` / `Build 823`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.2.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.3.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -48,9 +48,18 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.2` (`Build 822`)
+## Release Notes — `v2.2.3` (`Build 823`)
 
-### What's New in `v2.2.2`
+### What's New in `v2.2.3`
+- **Persistent Stored Flight Plan Catalog, User Waypoints & Recent Waypoints Across MSFS Restarts (#7)**:
+  - Migrated **`FPL – Flight Plan Catalog`**, **User Waypoints**, and **Recent Waypoints** from volatile CoherentGT `localStorage` (which MSFS clears on shutdown) to MSFS's native persistent profile **`DataStorage`** (`GetStoredData` / `SetStoredData` / `DeleteStoredData`) — the same built-in API Working Title's G1000 uses for persistent avionics settings in both **MSFS 2020** and **MSFS 2024**.
+  - Stored flight plans (including complete SID, STAR, Instrument/Visual Approach, Runway, and Transition procedure details) are saved using a compact index key (`WTG1000_NXI_STORED_FPLS_IDX_V1`) plus **one small key per flight plan** (`WTG1000_NXI_STORED_FPL_<id>`), automatically cleaning up removed keys via `DeleteStoredData` when plans are deleted.
+  - Automatically migrates any in-session legacy `localStorage` plans on first load and retains `localStorage` as a transparent fallback.
+  - **Persistence Notes & Caveats**:
+    - **Clean Exit Required**: MSFS buffers `DataStorage` in memory and flushes it to your local/cloud MSFS profile on clean shutdown (or when returning to the Main Menu and exiting). A hard crash (CTD) or Task Manager force-kill before MSFS flushes may lose plans added during that session.
+    - **Profile-Backed Store**: Plans are stored inside MSFS's internal profile database rather than a standalone plain-text `.json` / `.pln` file on disk, so they cannot currently be hand-edited in Notepad or imported/exported as external `.pln` files (Temporary User Waypoints remain intentionally session-only, matching the real G1000 NXi).
+
+### Recent Fixes (`v2.2.0` – `v2.2.2`)
 - **Exclusive Pilot COM TX Green Highlight (#4)**:
   - Removed the stock `.transmit-selected` CSS fallback and resolved exclusive pilot TX selection via `COM TRANSMIT:1`, `COM TRANSMIT:2`, and `PILOT TRANSMITTER TYPE` (`0` = COM1, `1` = COM2) so COM2 immediately reverts to white when selecting COM1 TX only (even on audio panels where copilot TX stays on COM2).
 - **Stored Flight Plan Catalog Preserves Full Procedures (#5)**:
@@ -112,7 +121,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.2.zip` from GitHub Releases and extract it.
+2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.3.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -126,7 +135,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.2\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.3\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).
