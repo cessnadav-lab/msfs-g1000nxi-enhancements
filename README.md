@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.3` / `Build 823`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.4` / `Build 824`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.3.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.4.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -48,9 +48,14 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.3` (`Build 823`)
+## Release Notes — `v2.2.4` (`Build 824`)
 
-### What's New in `v2.2.3`
+### What's New in `v2.2.4`
+- **Fix Double Colored Background on Active Highlighted Fields (#8)**:
+  - Removed the static `background-color: cyan; color: black !important;` override on `.highlight-select.cyan, .highlight-select .cyan, .highlight-select > span` that painted a second non-blinking cyan box over child `<span>` elements (with a mismatched shade of cyan in MSFS 2024 vs `var(--highlight-color)`) on FPL rows, empty waypoint fields, and waypoint entry inputs.
+  - Replaced with clean `.highlight-select .cyan { color: inherit; }` so stock G1000 `@keyframes pulse` highlights render cleanly as a single blinking selection box in both **MSFS 2020** and **MSFS 2024**.
+
+### Recent Fixes (`v2.2.3`)
 - **Persistent Stored Flight Plan Catalog, User Waypoints & Recent Waypoints Across MSFS Restarts (#7)**:
   - Migrated **`FPL – Flight Plan Catalog`**, **User Waypoints**, and **Recent Waypoints** from volatile CoherentGT `localStorage` (which MSFS clears on shutdown) to MSFS's native persistent profile **`DataStorage`** (`GetStoredData` / `SetStoredData` / `DeleteStoredData`) — the same built-in API Working Title's G1000 uses for persistent avionics settings in both **MSFS 2020** and **MSFS 2024**.
   - Stored flight plans (including complete SID, STAR, Instrument/Visual Approach, Runway, and Transition procedure details) are saved using a compact index key (`WTG1000_NXI_STORED_FPLS_IDX_V1`) plus **one small key per flight plan** (`WTG1000_NXI_STORED_FPL_<id>`), automatically cleaning up removed keys via `DeleteStoredData` when plans are deleted.
@@ -121,7 +126,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.3.zip` from GitHub Releases and extract it.
+2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.4.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -135,7 +140,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.3\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.4\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).

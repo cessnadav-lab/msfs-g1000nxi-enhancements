@@ -6,14 +6,14 @@
     "title":  "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer":  "Garmin / Working Title",
     "creator":  "Community Real-World IFR Enhancement",
-    "package_version":  "2.2.3",
+    "package_version":  "2.2.4",
     "minimum_game_version":  "1.36.2",
     "release_notes":  {
                           "neutral":  {
-                                          "LastUpdate":  "v2.2.3 (Build 823): Fixes GitHub Issue #7. Migrates Stored Flight Plan Catalog (per-plan keys + index), User Waypoints, and Recent Waypoints from volatile CoherentGT localStorage to MSFS native DataStorage (GetStoredData/SetStoredData/DeleteStoredData) with automatic migration and localStorage fallback so stored flight plans survive MSFS 2020 \u0026 MSFS 2024 restarts. Caveat: MSFS flushes DataStorage to the user profile on clean exit/return to main menu (a CTD or abrupt force-kill before flush may lose plans saved during that session).",
+                                          "LastUpdate":  "v2.2.4 (Build 824): Fixes GitHub Issue #8. Removes static cyan background override on .highlight-select \u003e span and .highlight-select.cyan that caused a double overlapping highlight box (one static, one blinking) on active FPL/waypoint fields in both MSFS 2020 and MSFS 2024, replacing it with clean color inheritance so stock G1000 pulsing highlights render cleanly.",
                                           "OlderHistory":  ""
                                       }
                       },
     "package_order_hint":  "NONE",
-    "total_package_size":  "00000000000000603504"
+    "total_package_size":  "00000000000000603421"
 }

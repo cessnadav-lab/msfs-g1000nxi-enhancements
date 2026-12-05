@@ -1,6 +1,6 @@
 /**
  * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
- * Version: 2.2.3 (Build 823)
+ * Version: 2.2.4 (Build 824)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
  * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
@@ -20,7 +20,7 @@
 
     const shouldInstallG1000Enhancements = !window.__WTG1000_NXI_ENHANCEMENTS_VER__;
     if (shouldInstallG1000Enhancements) {
-        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 823;
+        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 824;
     }
 
     // =========================================================================
@@ -3943,8 +3943,8 @@
             const st = document.createElement('style');
             st.id = 'wt-g1000-custom-modal-styles';
             st.textContent = [
-                '.highlight-select.cyan, .highlight-select .cyan, .highlight-select > span {',
-                '  background-color: cyan; color: black !important;',
+                '.highlight-select .cyan {',
+                '  color: inherit;',
                 '}',
                 '.wt-fms-modal {',
                 '  position: absolute; z-index: 950; right: 16px; bottom: 44px; width: 314px;',
@@ -11073,8 +11073,8 @@
                 if (binder && binder.menuSystem) {
                     installEasyUsabilityMenuHooks(binder.menuSystem);
                 }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 823);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 823);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 824);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 824);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }
