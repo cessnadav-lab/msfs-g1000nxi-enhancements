@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.4` / `Build 824`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.5` / `Build 825`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.4.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.5.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -48,9 +48,16 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.4` (`Build 824`)
+## Release Notes — `v2.2.5` (`Build 825`)
 
-### What's New in `v2.2.4`
+### What's New in `v2.2.5`
+- **Restore Missing EIS `Lean` and `System` Pages on MSFS 2024 Beechcraft Baron G58**:
+  - In **MSFS 2024**, the default Beechcraft Baron G58 `panel.xml` `<EngineDisplay>` omits `<LeanPage>` and `<SystemPage>` definitions, causing Working Title's `EngineMenu` to grey out and disable both the **`Lean`** and **`System`** softkeys.
+  - Strictly scoped to Baron G58 airframes (`BE58` / `G58`, 2 engines) **and only when `gaugeConfig.leanPage` or `gaugeConfig.systemPage` is missing** (complete no-op on MSFS 2020 Baron G58 and all other MSFS 2020/2024 aircraft), the plugin now synthesizes authentic Baron G58 EIS pages via Working Title's native XML gauge parser during `onInstalled()`:
+    - **`Lean` Page**: `MAN`, `RPM`, `FFLOW GPH`, twin 6-cylinder **`EGT °F`** (with **`Assist`** peak-detection / `ΔPEAK °F`), twin 6-cylinder **`CHT °F`** (with redline highlight), and full **`CYL SLCT`** cylinder cycling.
+    - **`System` Page**: `MAN`, `RPM`, `OIL °C`, `OIL PSI`, `FUEL GAL`, **`Fuel Calc`** (`FFlow GPH`, `Gal Rem`, `Gal Used`, `Endur`, `Range NM`), and **`Electrical`** (`ALT LOAD`, `VOLTS`), plus working **`RST Fuel`** and **`GAL REM`** fuel totalizer presets updated to Baron G58 usable fuel capacities (**`136 GAL`** tabs / **`194 GAL`** full usable).
+
+### Recent Fixes (`v2.2.4`)
 - **Fix Double Colored Background on Active Highlighted Fields (#8)**:
   - Removed the static `background-color: cyan; color: black !important;` override on `.highlight-select.cyan, .highlight-select .cyan, .highlight-select > span` that painted a second non-blinking cyan box over child `<span>` elements (with a mismatched shade of cyan in MSFS 2024 vs `var(--highlight-color)`) on FPL rows, empty waypoint fields, and waypoint entry inputs.
   - Replaced with clean `.highlight-select .cyan { color: inherit; }` so stock G1000 `@keyframes pulse` highlights render cleanly as a single blinking selection box in both **MSFS 2020** and **MSFS 2024**.
@@ -126,7 +133,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.4.zip` from GitHub Releases and extract it.
+2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.5.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -140,7 +147,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.4\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.5\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).

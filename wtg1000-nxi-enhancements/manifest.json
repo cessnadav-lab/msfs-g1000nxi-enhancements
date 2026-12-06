@@ -6,14 +6,14 @@
     "title":  "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer":  "Garmin / Working Title",
     "creator":  "Community Real-World IFR Enhancement",
-    "package_version":  "2.2.4",
+    "package_version":  "2.2.5",
     "minimum_game_version":  "1.36.2",
     "release_notes":  {
                           "neutral":  {
-                                          "LastUpdate":  "v2.2.4 (Build 824): Fixes GitHub Issue #8. Removes static cyan background override on .highlight-select \u003e span and .highlight-select.cyan that caused a double overlapping highlight box (one static, one blinking) on active FPL/waypoint fields in both MSFS 2020 and MSFS 2024, replacing it with clean color inheritance so stock G1000 pulsing highlights render cleanly.",
+                                          "LastUpdate":  "v2.2.5 (Build 825): Restores missing EIS LEAN and SYSTEM pages and softkeys on the Beechcraft Baron G58 in MSFS 2024 (including twin 6-cylinder EGT/CHT with Lean Assist and CYL SLCT, Fuel Calc totalizer with RST Fuel and 136/194 GAL Baron presets, Oil Temp/Press, and Electrical Alt Load/Volts), while leaving MSFS 2020 Baron G58 and all other aircraft completely untouched.",
                                           "OlderHistory":  ""
                                       }
                       },
     "package_order_hint":  "NONE",
-    "total_package_size":  "00000000000000603421"
+    "total_package_size":  "00000000000000616287"
 }
