@@ -6,14 +6,14 @@
     "title":  "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer":  "Garmin / Working Title",
     "creator":  "Community Real-World IFR Enhancement",
-    "package_version":  "2.2.5",
+    "package_version":  "2.2.6",
     "minimum_game_version":  "1.36.2",
     "release_notes":  {
                           "neutral":  {
-                                          "LastUpdate":  "v2.2.5 (Build 825): Restores missing EIS LEAN and SYSTEM pages and softkeys on the Beechcraft Baron G58 in MSFS 2024 (including twin 6-cylinder EGT/CHT with Lean Assist and CYL SLCT, Fuel Calc totalizer with RST Fuel and 136/194 GAL Baron presets, Oil Temp/Press, and Electrical Alt Load/Volts), while leaving MSFS 2020 Baron G58 and all other aircraft completely untouched.",
+                                          "LastUpdate":  "v2.2.6 (Build 826): Fixes Carenado CT182T G1000 PFD V-speed bug defaults to 182T POH values (Vg=76, Vr=55, Vx=58, Vy=80 KIAS) and fixes C172 copy-paste EIS bugs on Carenado CT182T (System RPM 2400 redline, Lean/System Fuel Qty 43.5 GAL scale, Engine CHT 200-500F green arc, and 64/87 GAL fuel totalizer presets), with zero regression on other aircraft.",
                                           "OlderHistory":  ""
                                       }
                       },
     "package_order_hint":  "NONE",
-    "total_package_size":  "00000000000000616287"
+    "total_package_size":  "00000000000000632467"
 }

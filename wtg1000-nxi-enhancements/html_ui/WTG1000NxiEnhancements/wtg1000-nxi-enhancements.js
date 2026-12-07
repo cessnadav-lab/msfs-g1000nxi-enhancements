@@ -1,6 +1,6 @@
 /**
  * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
- * Version: 2.2.5 (Build 825)
+ * Version: 2.2.6 (Build 826)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
  * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
@@ -20,7 +20,7 @@
 
     const shouldInstallG1000Enhancements = !window.__WTG1000_NXI_ENHANCEMENTS_VER__;
     if (shouldInstallG1000Enhancements) {
-        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 825;
+        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 826;
     }
 
     // =========================================================================
@@ -11210,13 +11210,326 @@
         } catch (e) {}
     }
 
+    // =========================================================================
+    // 11. Carenado CT182T POH V-Speed Bugs & EIS Gauge Corrections (PFD & MFD)
+    // =========================================================================
+    let ct182tVSpeedsPatched = false;
+    let ct182tEisPatched = false;
+
+    const CT182T_POH_VSPEEDS = {
+        glide: 76, // 182T POH Section 3: Max Glide 3100 lb = 76 KIAS (Carenado default: 69)
+        r: 55,     // 182T POH Section 4: Lift Nosewheel 50-60 KIAS -> 55 KIAS
+        x: 58,     // 182T POH Section 4/5: Short-Field Takeoff Flaps 20° 50 ft = 58 KIAS (Carenado default: 84)
+        y: 80      // 182T POH Section 4/5: Max Rate of Climb SL = 80 KIAS (Carenado default: 95)
+    };
+    const CT182T_STOCK_WRONG_VSPEEDS = {
+        glide: 69,
+        x: 84,
+        y: 95
+    };
+
+    function isCarenadoCT182TAirframe() {
+        try {
+            if (typeof SimVar === 'undefined' || typeof SimVar.GetSimVarValue !== 'function') return false;
+            const title = String(SimVar.GetSimVarValue('TITLE', 'string') || '');
+            const model = String(SimVar.GetSimVarValue('ATC MODEL', 'string') || '');
+            const atcType = String(SimVar.GetSimVarValue('ATC TYPE', 'string') || '');
+            const combined = title + ' ' + model + ' ' + atcType;
+            if (!(/\bCT182T\b/i.test(combined) || (/CARENADO/i.test(combined) && /\bC?T?182T\b/i.test(combined)))) {
+                return false;
+            }
+            const engCnt = Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number') || 0);
+            if (engCnt > 0 && engCnt !== 1) return false;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function applyCarenadoCT182TVSpeedDefaults(explicitInst) {
+        try {
+            if (!isCarenadoCT182TAirframe()) return false;
+            const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
+                ? document.querySelector('wtg1000-pfd')
+                : null);
+            if (!inst) return false;
+
+            let updated = false;
+            const patchGroupCollection = function (groups) {
+                if (!groups) return;
+                const visitGroup = function (grp) {
+                    if (!grp || !Array.isArray(grp.vSpeedDefinitions)) return;
+                    for (let i = 0; i < grp.vSpeedDefinitions.length; i++) {
+                        const def = grp.vSpeedDefinitions[i];
+                        if (!def || !def.name) continue;
+                        const key = String(def.name).toLowerCase();
+                        if (Object.prototype.hasOwnProperty.call(CT182T_POH_VSPEEDS, key)) {
+                            def.defaultValue = CT182T_POH_VSPEEDS[key];
+                            updated = true;
+                        }
+                    }
+                };
+                if (typeof groups.forEach === 'function') {
+                    groups.forEach(function (val) { visitGroup(val); });
+                } else if (Array.isArray(groups)) {
+                    for (let i = 0; i < groups.length; i++) visitGroup(groups[i]);
+                } else if (typeof groups === 'object') {
+                    Object.keys(groups).forEach(function (k) { visitGroup(groups[k]); });
+                }
+            };
+
+            if (inst.airframeOptions) {
+                patchGroupCollection(inst.airframeOptions._vSpeedGroups);
+                patchGroupCollection(inst.airframeOptions.vSpeedGroups);
+            }
+
+            const vsm = inst.vSpeedSettingManager;
+            if (vsm) {
+                patchGroupCollection(vsm.vSpeedGroups);
+                const keys = Object.keys(CT182T_POH_VSPEEDS);
+                for (let i = 0; i < keys.length; i++) {
+                    const key = keys[i];
+                    const targetVal = CT182T_POH_VSPEEDS[key];
+                    try {
+                        const defSetting = (typeof vsm.tryGetSetting === 'function')
+                            ? vsm.tryGetSetting('vSpeedDefaultValue_' + key)
+                            : (typeof vsm.getSetting === 'function' ? vsm.getSetting('vSpeedDefaultValue_' + key) : null);
+                        if (defSetting) {
+                            if (defSetting.definition) {
+                                defSetting.definition.defaultValue = targetVal;
+                            }
+                            if (typeof defSetting.set === 'function') {
+                                defSetting.set(targetVal);
+                            } else {
+                                defSetting.value = targetVal;
+                            }
+                            updated = true;
+                        }
+                    } catch (e) {}
+                    // If a stale persisted user value equals Carenado's old wrong default, clear it to -1 (use default)
+                    // while leaving any genuinely custom pilot-entered V-speed intact.
+                    try {
+                        const wrongVal = CT182T_STOCK_WRONG_VSPEEDS[key];
+                        if (wrongVal !== undefined) {
+                            const usrSetting = (typeof vsm.tryGetSetting === 'function')
+                                ? vsm.tryGetSetting('vSpeedUserValue_' + key)
+                                : (typeof vsm.getSetting === 'function' ? vsm.getSetting('vSpeedUserValue_' + key) : null);
+                            if (usrSetting && Number(usrSetting.value) === wrongVal) {
+                                if (typeof usrSetting.set === 'function') usrSetting.set(-1);
+                                else usrSetting.value = -1;
+                            }
+                        }
+                    } catch (e) {}
+                }
+            }
+
+            if (updated) {
+                ct182tVSpeedsPatched = true;
+            }
+            return updated;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function buildCarenadoCT182TEisReplacementXml() {
+        const rpmXml = [
+            '<Gauge>',
+            '  <Type>Circular</Type>',
+            '  <ID>Piston_RPMGauge</ID>',
+            '  <Style><TextIncrement>10</TextIncrement></Style>',
+            '  <Title/>',
+            '  <Unit>RPM</Unit>',
+            '  <Minimum>0</Minimum>',
+            '  <Maximum>2700</Maximum>',
+            '  <Value><Simvar name="PROP RPM:1" unit="rpm"/></Value>',
+            '  <ColorZone><Color>white</Color><Begin>0</Begin><End>2700</End></ColorZone>',
+            '  <ColorZone><Color>green</Color><Begin>2000</Begin><End>2400</End></ColorZone>',
+            '  <ColorZone><Color>red</Color><Begin>2400</Begin><End>2700</End></ColorZone>',
+            '  <RedBlink><Greater><Simvar name="PROP RPM:1" unit="rpm"/><Constant>2400</Constant></Greater></RedBlink>',
+            '</Gauge>'
+        ].join('\n');
+
+        const sysRpmXml = [
+            '<Gauge>',
+            '  <Type>Circular</Type>',
+            '  <ID>Piston_RPMGauge</ID>',
+            '  <Style><TextIncrement>10</TextIncrement><ForceTextColor>white</ForceTextColor></Style>',
+            '  <Title/>',
+            '  <Unit>RPM</Unit>',
+            '  <Minimum>0</Minimum>',
+            '  <Maximum>2700</Maximum>',
+            '  <Value><Simvar name="PROP RPM:1" unit="rpm"/></Value>',
+            '  <ColorZone><Color>white</Color><Begin>0</Begin><End>2700</End></ColorZone>',
+            '  <ColorZone><Color>green</Color><Begin>2000</Begin><End>2400</End></ColorZone>',
+            '  <ColorZone><Color>red</Color><Begin>2400</Begin><End>2700</End></ColorZone>',
+            '  <RedBlink><Greater><Simvar name="PROP RPM:1" unit="rpm"/><Constant>2400</Constant></Greater></RedBlink>',
+            '</Gauge>'
+        ].join('\n');
+
+        const chtXml = [
+            '<Gauge>',
+            '  <Type>Horizontal</Type>',
+            '  <ID>Piston_ChtGauge</ID>',
+            '  <Title>CHT</Title>',
+            '  <Unit/>',
+            '  <Minimum>0</Minimum>',
+            '  <Maximum>500</Maximum>',
+            '  <Value><Simvar name="ENG CYLINDER HEAD TEMPERATURE:1" unit="farenheit"/></Value>',
+            '  <BeginText/>',
+            '  <EndText/>',
+            '  <ColorZone><Color>green</Color><Begin>200</Begin><End>500</End></ColorZone>',
+            '  <ColorZone><Color>red</Color><Begin>498</Begin><End>500</End></ColorZone>',
+            '  <RedBlink><Greater><Simvar name="ENG CYLINDER HEAD TEMPERATURE:1" unit="farenheit"/><Constant>500</Constant></Greater></RedBlink>',
+            '</Gauge>'
+        ].join('\n');
+
+        const fuelMarginXml = [
+            '<Gauge>',
+            '  <Style><Margins><Top>20</Top></Margins></Style>',
+            '  <Type>DoubleHorizontal</Type>',
+            '  <ID>Piston_FuelGauge</ID>',
+            '  <Title>Fuel QTY</Title>',
+            '  <Unit>GAL</Unit>',
+            '  <CursorText>R</CursorText>',
+            '  <CursorText2>L</CursorText2>',
+            '  <Minimum>0</Minimum>',
+            '  <Maximum>43.5</Maximum>',
+            '  <Value><Simvar name="FUEL RIGHT QUANTITY" unit="gallons"/></Value>',
+            '  <Value2><Simvar name="FUEL LEFT QUANTITY" unit="gallons"/></Value2>',
+            '  <ColorZone><Color>red</Color><Begin>0</Begin><End>2.5</End></ColorZone>',
+            '  <ColorZone><Color>yellow</Color><Begin>2.5</Begin><End>8</End></ColorZone>',
+            '  <ColorZone><Color>green</Color><Begin>8</Begin><End>35</End></ColorZone>',
+            '  <GraduationLength text="True">10</GraduationLength>',
+            '  <EndText>F</EndText>',
+            '</Gauge>'
+        ].join('\n');
+
+        return '<EngineDisplay>'
+            + '<EnginePage>' + rpmXml + chtXml + '</EnginePage>'
+            + '<LeanPage>' + rpmXml + fuelMarginXml + '</LeanPage>'
+            + '<SystemPage>' + sysRpmXml + fuelMarginXml + '</SystemPage>'
+            + '</EngineDisplay>';
+    }
+
+    function applyCarenadoCT182TEisFixes(explicitInst) {
+        try {
+            if (!isCarenadoCT182TAirframe()) return false;
+            const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
+                ? (document.querySelector('wtg1000-mfd') || document.querySelector('wtg1000-pfd'))
+                : null);
+            if (!inst || !inst.airframeOptions || !inst.airframeOptions.gaugeConfig || !inst.gaugeFactory) {
+                return false;
+            }
+            if (typeof inst.gaugeFactory._parseConfig !== 'function' || typeof DOMParser === 'undefined') {
+                return false;
+            }
+            const gc = inst.airframeOptions.gaugeConfig;
+            const xmlDoc = new DOMParser().parseFromString(buildCarenadoCT182TEisReplacementXml(), 'application/xml');
+            if (!xmlDoc) return false;
+
+            const replaceByIdOrType = function (pageArr, targetId, targetType, replacement) {
+                if (!Array.isArray(pageArr) || !replacement) return false;
+                for (let i = 0; i < pageArr.length; i++) {
+                    const g = pageArr[i];
+                    if (!g) continue;
+                    const cfg = g.configuration || g;
+                    const idMatch = targetId && cfg && cfg.id === targetId;
+                    const typeMatch = !idMatch && targetType && g.gaugeType === targetType;
+                    if (idMatch || typeMatch) {
+                        pageArr[i] = replacement;
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            let patched = false;
+            const engEl = xmlDoc.getElementsByTagName('EnginePage')[0];
+            if (engEl && Array.isArray(gc.enginePage)) {
+                const engParsed = inst.gaugeFactory._parseConfig(engEl);
+                if (Array.isArray(engParsed)) {
+                    if (engParsed[0] && replaceByIdOrType(gc.enginePage, 'Piston_RPMGauge', null, engParsed[0])) patched = true;
+                    if (engParsed[1] && replaceByIdOrType(gc.enginePage, 'Piston_ChtGauge', null, engParsed[1])) patched = true;
+                }
+            }
+            const leanEl = xmlDoc.getElementsByTagName('LeanPage')[0];
+            if (leanEl && Array.isArray(gc.leanPage)) {
+                const leanParsed = inst.gaugeFactory._parseConfig(leanEl);
+                if (Array.isArray(leanParsed)) {
+                    if (leanParsed[0] && replaceByIdOrType(gc.leanPage, 'Piston_RPMGauge', null, leanParsed[0])) patched = true;
+                    if (leanParsed[1] && replaceByIdOrType(gc.leanPage, 'Piston_FuelGauge', 'DoubleHorizontal', leanParsed[1])) patched = true;
+                }
+            }
+            const sysEl = xmlDoc.getElementsByTagName('SystemPage')[0];
+            if (sysEl && Array.isArray(gc.systemPage)) {
+                const sysParsed = inst.gaugeFactory._parseConfig(sysEl);
+                if (Array.isArray(sysParsed)) {
+                    if (sysParsed[0] && replaceByIdOrType(gc.systemPage, 'Piston_RPMGauge', 'Circular', sysParsed[0])) patched = true;
+                    if (sysParsed[1] && replaceByIdOrType(gc.systemPage, 'Piston_FuelGauge', 'DoubleHorizontal', sysParsed[1])) patched = true;
+                }
+            }
+            if (patched) {
+                ct182tEisPatched = true;
+            }
+            return patched;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function patchAirframeFuelRemMenuPresets(menuSystem) {
+        if (!menuSystem || typeof menuSystem.getMenu !== 'function') return;
+        let tabsGal = 0;
+        let fullGal = 0;
+        if (baronG58EisPatched) {
+            // Beechcraft Baron G58 usable fuel presets: 136 GAL (tabs) and 194 GAL (full usable)
+            tabsGal = 136;
+            fullGal = 194;
+        } else if (ct182tEisPatched || isCarenadoCT182TAirframe()) {
+            // Cessna 182T / T182T usable fuel presets: 64 GAL (tabs) and 87 GAL (full usable)
+            tabsGal = 64;
+            fullGal = 87;
+        } else {
+            return;
+        }
+        try {
+            const fuelMenu = menuSystem.getMenu('fuel-rem-menu');
+            if (!fuelMenu || !fuelMenu.publisher || typeof fuelMenu.publisher.publishEvent !== 'function') return;
+            const pub = fuelMenu.publisher;
+            const setPreset = function (idx, gallons) {
+                const label = String(gallons) + ' GAL';
+                const handler = function () { pub.publishEvent('fuel_adjustment', { direction: 'set', amount: gallons }); };
+                if (typeof fuelMenu.removeItem === 'function' && typeof fuelMenu.addItem === 'function') {
+                    fuelMenu.removeItem(idx);
+                    fuelMenu.addItem(idx, label, handler);
+                } else {
+                    const item = typeof fuelMenu.getItem === 'function' ? fuelMenu.getItem(idx) : null;
+                    if (item) {
+                        if (item.label && typeof item.label.set === 'function') item.label.set(label);
+                        item.handler = handler;
+                    }
+                }
+            };
+            setPreset(7, tabsGal);
+            setPreset(8, fullGal);
+        } catch (e) {}
+    }
+
     try {
         window.__WTG1000_EIS_HELPER__ = {
             isBaronG58Airframe: isBaronG58Airframe,
             buildBaronG58LeanAndSystemXml: buildBaronG58LeanAndSystemXml,
             ensureBaronG58EisLeanAndSystemPages: ensureBaronG58EisLeanAndSystemPages,
             patchBaronG58FuelRemMenuPresets: patchBaronG58FuelRemMenuPresets,
-            isBaronG58Patched: function () { return baronG58EisPatched; }
+            isBaronG58Patched: function () { return baronG58EisPatched; },
+            isCarenadoCT182TAirframe: isCarenadoCT182TAirframe,
+            applyCarenadoCT182TVSpeedDefaults: applyCarenadoCT182TVSpeedDefaults,
+            buildCarenadoCT182TEisReplacementXml: buildCarenadoCT182TEisReplacementXml,
+            applyCarenadoCT182TEisFixes: applyCarenadoCT182TEisFixes,
+            patchAirframeFuelRemMenuPresets: patchAirframeFuelRemMenuPresets,
+            isCT182TVSpeedsPatched: function () { return ct182tVSpeedsPatched; },
+            isCT182TEisPatched: function () { return ct182tEisPatched; }
         };
     } catch (e) {}
 
@@ -11245,7 +11558,7 @@
                 } catch (e) {}
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.menuSystem) {
                     installEasyUsabilityMenuHooks(this.binder.menuSystem);
-                    patchBaronG58FuelRemMenuPresets(this.binder.menuSystem);
+                    patchAirframeFuelRemMenuPresets(this.binder.menuSystem);
                 }
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.viewService) {
                     registerMediumMfdPages(this.binder.viewService);
@@ -11275,6 +11588,8 @@
                 }
                 const binder = this.binder;
                 ensureBaronG58EisLeanAndSystemPages();
+                applyCarenadoCT182TVSpeedDefaults();
+                applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {
                     installFmsMissedApproachFix(binder.fms);
                 }
@@ -11291,8 +11606,8 @@
                 if (binder && binder.menuSystem) {
                     installEasyUsabilityMenuHooks(binder.menuSystem);
                 }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 825);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 825);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 826);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 826);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

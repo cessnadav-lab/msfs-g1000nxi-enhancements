@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.5` / `Build 825`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.6` / `Build 826`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.5.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.6.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -48,9 +48,19 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.5` (`Build 825`)
+## Release Notes — `v2.2.6` (`Build 826`)
 
-### What's New in `v2.2.5`
+### What's New in `v2.2.6`
+- **Carenado CT182T POH Airspeed Tape V-Speed Bugs & EIS Gauge Corrections**:
+  - Strictly scoped to the **Carenado CT182T Skylane G1000** (100% no-op on all other MSFS 2020 and MSFS 2024 aircraft):
+    - **PFD Airspeed Tape V-Speed Bug Defaults & `TMR/REF` Restore Defaults**: Fixes Carenado's incorrect stock V-speed defaults (`Vg=69`, `Vx=84`, `Vy=95`) to 182T Nav III POH values: **`Vg = 76 KIAS`** (Emergency Best Glide), **`Vr = 55 KIAS`**, **`Vx = 58 KIAS`** (Short-Field Takeoff obstacle speed), and **`Vy = 80 KIAS`** (Max Rate of Climb), while preserving any custom pilot-entered values in `TMR/REF`.
+    - **Fixes C172S Copy-Paste EIS Bugs on MFD & PFD Reversionary Mode**:
+      - **`System` Page RPM Gauge**: Replaces C172 `0–3000 RPM` (`2700` redline, altitude-stepped green arc) with authentic CT182T `0–2700 RPM` (`2000–2400` green, `2400–2700` red) and corrects `Engine`/`Lean` RPM redline from `2420` → **`2400 RPM`**.
+      - **`Lean` & `System` Page Fuel Quantity Gauges**: Replaces C172 `0–30 GAL`/tank scale with **`0–43.5 GAL`/tank** (`87 GAL` total usable; Red `0–2.5`, Yellow `2.5–8`, Green `8–35`).
+      - **`Engine` Page CHT Green Arc**: Corrects lower bound from `100 °F` → **`200–500 °F`**.
+      - **`GAL REM` Fuel Totalizer Presets**: Updates `System → GAL REM` presets from C172 (`35` / `53 GAL`) to authentic 182T/T182T usable fuel (**`64 GAL`** tabs / **`87 GAL`** full).
+
+### Recent Fixes (`v2.2.5`)
 - **Restore Missing EIS `Lean` and `System` Pages on MSFS 2024 Beechcraft Baron G58**:
   - In **MSFS 2024**, the default Beechcraft Baron G58 `panel.xml` `<EngineDisplay>` omits `<LeanPage>` and `<SystemPage>` definitions, causing Working Title's `EngineMenu` to grey out and disable both the **`Lean`** and **`System`** softkeys.
   - Strictly scoped to Baron G58 airframes (`BE58` / `G58`, 2 engines) **and only when `gaugeConfig.leanPage` or `gaugeConfig.systemPage` is missing** (complete no-op on MSFS 2020 Baron G58 and all other MSFS 2020/2024 aircraft), the plugin now synthesizes authentic Baron G58 EIS pages via Working Title's native XML gauge parser during `onInstalled()`:
@@ -133,7 +143,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.5.zip` from GitHub Releases and extract it.
+2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.6.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -147,7 +157,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.5\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.6\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).
