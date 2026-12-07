@@ -1,0 +1,355 @@
+#!/usr/bin/env node
+/**
+ * Self-contained CI regression test suite for wtg1000-nxi-enhancements.
+ * Runs in Node.js (zero MSFS installation required) on GitHub Actions PRs.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+const bundlePath = path.join(
+  repoRoot,
+  'wtg1000-nxi-enhancements',
+  'html_ui',
+  'WTG1000NxiEnhancements',
+  'wtg1000-nxi-enhancements.js'
+);
+const manifestPath = path.join(repoRoot, 'wtg1000-nxi-enhancements', 'manifest.json');
+
+const bundleCode = fs.readFileSync(bundlePath, 'utf8');
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+
+// Lightweight mock MSFS + Working Title SDK environment
+const simvars = {
+  'TITLE': 'Cessna Skyhawk G1000 Asobo',
+  'ATC MODEL': 'TT:ATCCOM.AC_MODEL C172.0.text',
+  'ATC TYPE': 'C172',
+  'NUMBER OF ENGINES': 1,
+  'L:WT_MINIMUMS_MODE': 0,
+  'DECISION ALTITUDE MSL': 0,
+  'AUTOPILOT ALTITUDE LOCK VAR:1': 0
+};
+const dataStore = new Map();
+const headChildren = [];
+
+function createMockElement(tag = 'div') {
+  const classes = new Set();
+  return {
+    tagName: String(tag).toUpperCase(),
+    id: '',
+    textContent: '',
+    innerHTML: '',
+    style: {},
+    children: [],
+    parentElement: null,
+    classList: {
+      add: (...c) => c.forEach(x => classes.add(x)),
+      remove: (...c) => c.forEach(x => classes.delete(x)),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (classes.has(c)) { classes.delete(c); return false; }
+          classes.add(c); return true;
+        }
+        if (force) classes.add(c); else classes.delete(c);
+        return !!force;
+      },
+      contains: c => classes.has(c)
+    },
+    appendChild(child) {
+      this.children.push(child);
+      if (child) child.parentElement = this;
+      return child;
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 56, width: 200, height: 56 })
+  };
+}
+
+class MockAltitudeSelectManager {
+  changeSelectedAltitude(startValue, delta, useLargeIncrement = false) {
+    if (!delta) return;
+    const step = useLargeIncrement ? (this.incrLarge || 1000) : (this.incrSmall || 100);
+    const val = Math.max(this.minValue ?? -1000, Math.min(this.maxValue ?? 50000, Math.round(startValue) + delta * step));
+    const sv = this.altitudeHoldSlotSimVar || 'AUTOPILOT ALTITUDE LOCK VAR:1';
+    simvars[sv] = val;
+    this.__stockDelegateCalled = (this.__stockDelegateCalled || 0) + 1;
+    if (this.isInitialized === false) {
+      if (this.publisher) this.publisher.pub('alt_select_is_initialized', true, true, true);
+      this.isInitialized = true;
+    }
+  }
+}
+
+class MockSoftKeyMenu {
+  constructor() { this.items = new Map(); this.publisher = null; }
+  addItem(idx, label, handler) {
+    let lbl = label;
+    this.items.set(idx, {
+      label: { get: () => lbl, set: v => { lbl = v; } },
+      handler
+    });
+  }
+  removeItem(idx) { this.items.delete(idx); }
+  getItem(idx) { return this.items.get(idx); }
+}
+
+let registeredPluginClass = null;
+const sandbox = {
+  console,
+  Math,
+  Date,
+  Set,
+  Map,
+  Array,
+  Object,
+  RegExp,
+  JSON,
+  Number,
+  String,
+  Boolean,
+  Error,
+  Promise,
+  Float64Array,
+  isFinite,
+  isNaN,
+  parseInt,
+  parseFloat,
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  setInterval: () => 0,
+  clearInterval: () => {},
+  SimVar: {
+    IsReady: () => true,
+    GetSimVarValue: (k) => (simvars[k] !== undefined ? simvars[k] : 0),
+    SetSimVarValue: (k, _u, v) => { simvars[k] = v; return Promise.resolve(); }
+  },
+  GetStoredData: (k) => (dataStore.has(k) ? dataStore.get(k) : ''),
+  SetStoredData: (k, v) => { dataStore.set(k, String(v)); },
+  DeleteStoredData: (k) => { dataStore.delete(k); },
+  document: {
+    head: {
+      children: headChildren,
+      appendChild(el) { headChildren.push(el); return el; }
+    },
+    body: createMockElement('body'),
+    createElement: (tag) => createMockElement(tag),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => []
+  },
+  DOMParser: class {
+    parseFromString(xmlStr) {
+      return {
+        getElementsByTagName(tag) {
+          const rx = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'i');
+          const m = rx.exec(xmlStr);
+          return m ? [{ tagName: tag, innerXml: m[1] }] : [];
+        }
+      };
+    }
+  },
+  msfssdk: {
+    AvionicsPlugin: class { constructor(binder) { this.binder = binder; } },
+    registerPlugin: (cls) => { registeredPluginClass = cls; },
+    AltitudeSelectManager: MockAltitudeSelectManager,
+    SimVarValueType: { Feet: 'feet', Number: 'number', MHz: 'MHz', Bool: 'bool' },
+    MathUtils: { clamp: (v, a, b) => Math.max(a, Math.min(b, v)) },
+    FlightPlanSegmentType: { Origin: 0, Departure: 1, Enroute: 2, Arrival: 3, Approach: 4, Destination: 5 },
+    LegType: { IF: 1, TF: 2, CF: 3, DF: 4, CA: 5, VA: 6, FA: 7, HA: 18, HF: 19, HM: 20, Discontinuity: 21, ThruDiscontinuity: 22 },
+    LegDefinitionFlags: { None: 0, DirectTo: 1, MissedApproach: 2 },
+    AltitudeRestrictionType: { Unused: 0, At: 1, AtOrAbove: 2, AtOrBelow: 3, Between: 4 },
+    UnitType: { METER: { convertTo: (m) => m * 3.280839895 }, FOOT: {} }
+  },
+  garminsdk: {},
+  g1000nximfd: {
+    G1000AvionicsPlugin: class { constructor(binder) { this.binder = binder; } }
+  }
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+sandbox.self = sandbox;
+
+vm.createContext(sandbox);
+vm.runInContext(bundleCode, sandbox, { filename: 'wtg1000-nxi-enhancements.js' });
+
+const passed = [];
+function test(name, fn) {
+  try {
+    fn();
+    passed.push(name);
+    console.log(`  PASS: ${name}`);
+  } catch (err) {
+    console.error(`  FAIL: ${name}\n    ${err && err.stack ? err.stack : err}`);
+    process.exitCode = 1;
+  }
+}
+
+console.log(`Running CI validation suite against v${manifest.package_version}...`);
+
+test('plugin_registers_and_installs_cleanly', () => {
+  assert.ok(registeredPluginClass, 'Plugin class must be registered via msfssdk.registerPlugin');
+  assert.ok(sandbox.__WTG1000_NXI_ENHANCEMENTS_VER__ >= 827, 'Plugin version marker must be set');
+  const inst = new registeredPluginClass({ bus: null, fms: null, menuSystem: null, viewService: null });
+  inst.onInstalled();
+  assert.equal(simvars['L:WTG1000_MOD_ALIVE'], sandbox.__WTG1000_NXI_ENHANCEMENTS_VER__);
+});
+
+test('issue9_alt_select_initOnInput_delegation_and_accel', () => {
+  const events = [];
+  const mgr = new MockAltitudeSelectManager();
+  mgr.minValue = -1000;
+  mgr.maxValue = 50000;
+  mgr.incrSmall = 100;
+  mgr.incrLarge = 1000;
+  mgr.lockAltToStepOnIncr = true;
+  mgr.altitudeHoldSlotSimVar = 'AUTOPILOT ALTITUDE LOCK VAR:1';
+  mgr.isInitialized = false;
+  mgr.stops = { length: 0, peek: () => undefined };
+  mgr.publisher = { pub: (topic, val) => events.push({ topic, val }) };
+
+  // 1) No minimums / no approach -> delegates directly to stock AltitudeSelectManager & initializes
+  simvars['L:WT_MINIMUMS_MODE'] = 0;
+  simvars['DECISION ALTITUDE MSL'] = 0;
+  simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 0;
+  mgr.changeSelectedAltitude(0, 1, false);
+  assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 100);
+  assert.equal(mgr.__stockDelegateCalled, 1);
+  assert.equal(mgr.isInitialized, true);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].topic, 'alt_select_is_initialized');
+  assert.equal(events[0].val, true);
+
+  // 2) Active BARO minimums (1260 FT) while isInitialized === false (MSFS 2024 / COWS DA42 initOnInput)
+  events.length = 0;
+  mgr.isInitialized = false;
+  simvars['L:WT_MINIMUMS_MODE'] = 1;
+  simvars['DECISION ALTITUDE MSL'] = 1260;
+  simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 0;
+  mgr.changeSelectedAltitude(0, 1, true);
+  assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 1000);
+  assert.equal(mgr.isInitialized, true, 'Must set isInitialized=true when snapping is active');
+  assert.equal(events.length, 1, 'Must publish alt_select_is_initialized when snapping is active');
+
+  // 3) Accelerated delta=+3 snaps to 1260, then continues to 1500; delta=0 is no-op
+  mgr.changeSelectedAltitude(1000, 3, false);
+  assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 1260);
+  mgr.changeSelectedAltitude(1260, 3, false);
+  assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 1500);
+  mgr.changeSelectedAltitude(1500, 0, false);
+  assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 1500);
+
+  simvars['L:WT_MINIMUMS_MODE'] = 0;
+  simvars['DECISION ALTITUDE MSL'] = 0;
+});
+
+test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
+  const h = sandbox.__WTG1000_EIS_HELPER__;
+  assert.ok(h, '__WTG1000_EIS_HELPER__ must be exposed');
+
+  // C172 untouched
+  simvars['TITLE'] = 'Cessna Skyhawk G1000 Asobo';
+  simvars['ATC MODEL'] = 'C172';
+  simvars['NUMBER OF ENGINES'] = 1;
+  const c172Gc = { enginePage: [{}] };
+  assert.equal(h.ensureBaronG58EisLeanAndSystemPages({ airframeOptions: { gaugeConfig: c172Gc }, gaugeFactory: { _parseConfig: () => [{}] } }), false);
+  assert.equal(c172Gc.leanPage, undefined);
+
+  // MSFS 2020 Baron G58 (already defines Lean & System) untouched
+  simvars['TITLE'] = 'Beech Baron G58 Asobo';
+  simvars['ATC MODEL'] = 'TT:ATCCOM.AC_MODEL_BE58.0.text';
+  simvars['NUMBER OF ENGINES'] = 2;
+  const origLean = [{ orig: true }];
+  const origSys = [{ orig: true }];
+  const g58_2020 = { enginePage: [{}], leanPage: origLean, systemPage: origSys };
+  assert.equal(h.ensureBaronG58EisLeanAndSystemPages({ airframeOptions: { gaugeConfig: g58_2020 }, gaugeFactory: { _parseConfig: () => [{}] } }), false);
+  assert.equal(g58_2020.leanPage, origLean);
+
+  // MSFS 2024 Baron G58 (missing Lean & System) populated + 136/194 GAL presets
+  const g58_2024 = { enginePage: [{}] };
+  assert.equal(h.ensureBaronG58EisLeanAndSystemPages({
+    airframeOptions: { gaugeConfig: g58_2024 },
+    gaugeFactory: { _parseConfig: (el) => [{ tag: el.tagName, xml: el.innerXml }] }
+  }), true);
+  assert.ok(g58_2024.leanPage[0].xml.includes('TwinCylinder'));
+  assert.ok(g58_2024.systemPage[0].xml.includes('L:WT1000_Fuel_GalRemaining'));
+
+  const fuelEvents = [];
+  const fuelMenu = new MockSoftKeyMenu();
+  fuelMenu.publisher = { publishEvent: (t, d) => fuelEvents.push({ t, d }) };
+  fuelMenu.addItem(7, '35 GAL', () => {});
+  fuelMenu.addItem(8, '53 GAL', () => {});
+  h.patchBaronG58FuelRemMenuPresets({ getMenu: (k) => (k === 'fuel-rem-menu' ? fuelMenu : null) });
+  assert.equal(fuelMenu.getItem(7).label.get(), '136 GAL');
+  assert.equal(fuelMenu.getItem(8).label.get(), '194 GAL');
+  fuelMenu.getItem(7).handler();
+  fuelMenu.getItem(8).handler();
+  assert.deepEqual(fuelEvents.map(e => e.d.amount), [136, 194]);
+});
+
+test('carenado_ct182t_vspeeds_eis_and_upstream_yielding_guards', () => {
+  const h = sandbox.__WTG1000_EIS_HELPER__;
+  const mkSet = (name, def, val) => ({ definition: { name, defaultValue: def }, value: val, set(v) { this.value = v; } });
+
+  // C172 untouched
+  simvars['TITLE'] = 'Cessna Skyhawk G1000 Asobo';
+  simvars['ATC MODEL'] = 'C172';
+  simvars['ATC TYPE'] = 'C172';
+  simvars['NUMBER OF ENGINES'] = 1;
+  assert.equal(h.isCarenadoCT182TAirframe(), false);
+
+  // Carenado CT182T patches broken defaults 69/55/84/95 -> 76/55/58/80, preserves custom 77, clears stale 84
+  simvars['TITLE'] = 'Carenado C182T G1000NXi';
+  simvars['ATC MODEL'] = '$$:CT182T';
+  simvars['ATC TYPE'] = 'CT182T';
+  const defs = [{ name: 'glide', defaultValue: 69 }, { name: 'r', defaultValue: 55 }, { name: 'x', defaultValue: 84 }, { name: 'y', defaultValue: 95 }];
+  const smap = {
+    vSpeedDefaultValue_glide: mkSet('vSpeedDefaultValue_glide', 69, 69),
+    vSpeedDefaultValue_r: mkSet('vSpeedDefaultValue_r', 55, 55),
+    vSpeedDefaultValue_x: mkSet('vSpeedDefaultValue_x', 84, 84),
+    vSpeedDefaultValue_y: mkSet('vSpeedDefaultValue_y', 95, 95),
+    vSpeedUserValue_glide: mkSet('vSpeedUserValue_glide', -1, 77),
+    vSpeedUserValue_x: mkSet('vSpeedUserValue_x', -1, 84)
+  };
+  assert.equal(h.applyCarenadoCT182TVSpeedDefaults({
+    airframeOptions: { _vSpeedGroups: new Map([['', { vSpeedDefinitions: defs }]]) },
+    vSpeedSettingManager: { vSpeedGroups: new Map([['', { vSpeedDefinitions: defs }]]), tryGetSetting: k => smap[k] || null }
+  }), true);
+  assert.deepEqual(defs.map(d => d.defaultValue), [76, 55, 58, 80]);
+  assert.equal(smap.vSpeedUserValue_glide.value, 77);
+  assert.equal(smap.vSpeedUserValue_x.value, -1);
+
+  // Upstream-yielding guard: if future Carenado update changes defaults away from 69/84/95, yield cleanly
+  const fixedDefs = [{ name: 'glide', defaultValue: 75 }, { name: 'r', defaultValue: 55 }, { name: 'x', defaultValue: 64 }, { name: 'y', defaultValue: 84 }];
+  assert.equal(h.applyCarenadoCT182TVSpeedDefaults({
+    airframeOptions: { _vSpeedGroups: new Map([['', { vSpeedDefinitions: fixedDefs }]]) }
+  }), false);
+  assert.equal(fixedDefs[0].defaultValue, 75);
+});
+
+test('issues_4_6_8_com_tx_facility_label_and_no_double_highlight_css', () => {
+  const com = sandbox.__WTG1000_COM_HELPER__;
+  assert.ok(com, '__WTG1000_COM_HELPER__ must be exposed');
+  simvars['COM ACTIVE FREQUENCY:1'] = 120.200;
+  simvars['COM ACTIVE FREQ IDENT:1'] = 'KPAE';
+  simvars['COM ACTIVE FREQ TYPE:1'] = 'TWR';
+  assert.equal(com.formatComFacilityLabel(1), 'KPAE TOWER');
+  simvars['COM ACTIVE FREQUENCY:1'] = 121.500;
+  simvars['COM ACTIVE FREQ IDENT:1'] = 'COM';
+  simvars['COM ACTIVE FREQ TYPE:1'] = 'ACTIVE';
+  assert.equal(com.formatComFacilityLabel(1), 'EMERGENCY');
+
+  // Verify no static background-color: cyan override on .highlight-select (Issue #8)
+  const allCss = headChildren.map(el => el.textContent || '').join('\n');
+  assert.equal(/\.highlight-select[^{]*\{[^}]*background-color\s*:\s*cyan/i.test(allCss), false);
+});
+
+if (process.exitCode) {
+  console.error('CI VALIDATION FAILED');
+  process.exit(process.exitCode);
+}
+console.log(`ALL ${passed.length}/${passed.length} CI VALIDATION CHECKS PASSED!`);
