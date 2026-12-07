@@ -738,7 +738,9 @@
             const origInsertApproach = fms.insertApproach.bind(fms);
             fms.insertApproach = async function (facility, approachIndex, approachTransitionIndex, visualRunwayNumber, visualRunwayDesignator, skipCourseReversal = false, activate = false) {
                 if (!activate && !fms._inActivateVtf) {
-                    if (isPastLastFixInMissedApproach(fms)) {
+                    // Upstream-yielding guard: if Working Title natively supports missed-approach Load?
+                    // (origCanApproachLoad() already returns true), defer to native insertApproach.
+                    if (!origCanApproachLoad() && isPastLastFixInMissedApproach(fms)) {
                         relocateActiveMissedLegToEnroute(fms, true);
                         fms._suppressManageAirportLeg = true;
                         try {
@@ -747,7 +749,7 @@
                             fms._suppressManageAirportLeg = false;
                         }
                     }
-                    if (isDirectToRandomWithLoadablePrimary(fms)) {
+                    if (!origCanApproachLoad() && isDirectToRandomWithLoadablePrimary(fms)) {
                         prepareDormantPrimaryForRandomDirectLoad(fms);
                     }
                 }
@@ -759,7 +761,7 @@
             const origInsertVfrApproach = fms.insertVfrApproach.bind(fms);
             fms.insertVfrApproach = async function (facility, approachIndex, isVtf, activate = false) {
                 if (!activate && !fms._inActivateVtf) {
-                    if (isPastLastFixInMissedApproach(fms)) {
+                    if (!origCanApproachLoad() && isPastLastFixInMissedApproach(fms)) {
                         relocateActiveMissedLegToEnroute(fms, true);
                         fms._suppressManageAirportLeg = true;
                         try {
@@ -768,7 +770,7 @@
                             fms._suppressManageAirportLeg = false;
                         }
                     }
-                    if (isDirectToRandomWithLoadablePrimary(fms)) {
+                    if (!origCanApproachLoad() && isDirectToRandomWithLoadablePrimary(fms)) {
                         prepareDormantPrimaryForRandomDirectLoad(fms);
                     }
                 }
@@ -779,7 +781,7 @@
         if (typeof fms.insertArrival === 'function') {
             const origInsertArrival = fms.insertArrival.bind(fms);
             fms.insertArrival = function (facility, arrivalIndex, arrivalRunwayTransitionIndex, enrouteTransitionIndex, arrivalRunway) {
-                if (isPastLastFixInMissedApproach(fms)) {
+                if (!origCanApproachLoad() && isPastLastFixInMissedApproach(fms)) {
                     relocateActiveMissedLegToEnroute(fms, true);
                     clearSpentApproachAfterRelocation(fms);
                 }
@@ -11254,6 +11256,46 @@
                 : null);
             if (!inst) return false;
 
+            // Upstream-yielding guard: inspect existing defaults first.
+            // Only patch if Carenado's known broken stock defaults (glide=69, x=84, y=95) are present;
+            // if a future Carenado update fixes its flight_model.cfg / panel.xml speeds, yield cleanly.
+            let hasStockWrongDefault = false;
+            let sawAnyVSpeedDef = false;
+            const inspectGroupCollection = function (groups) {
+                if (!groups) return;
+                const visitGroup = function (grp) {
+                    if (!grp || !Array.isArray(grp.vSpeedDefinitions)) return;
+                    for (let i = 0; i < grp.vSpeedDefinitions.length; i++) {
+                        const def = grp.vSpeedDefinitions[i];
+                        if (!def || !def.name) continue;
+                        const key = String(def.name).toLowerCase();
+                        if (Object.prototype.hasOwnProperty.call(CT182T_POH_VSPEEDS, key)) {
+                            sawAnyVSpeedDef = true;
+                            if (CT182T_STOCK_WRONG_VSPEEDS[key] !== undefined && Number(def.defaultValue) === CT182T_STOCK_WRONG_VSPEEDS[key]) {
+                                hasStockWrongDefault = true;
+                            }
+                        }
+                    }
+                };
+                if (typeof groups.forEach === 'function') {
+                    groups.forEach(function (val) { visitGroup(val); });
+                } else if (Array.isArray(groups)) {
+                    for (let i = 0; i < groups.length; i++) visitGroup(groups[i]);
+                } else if (typeof groups === 'object') {
+                    Object.keys(groups).forEach(function (k) { visitGroup(groups[k]); });
+                }
+            };
+            if (inst.airframeOptions) {
+                inspectGroupCollection(inst.airframeOptions._vSpeedGroups);
+                inspectGroupCollection(inst.airframeOptions.vSpeedGroups);
+            }
+            if (inst.vSpeedSettingManager) {
+                inspectGroupCollection(inst.vSpeedSettingManager.vSpeedGroups);
+            }
+            if (sawAnyVSpeedDef && !hasStockWrongDefault) {
+                return false;
+            }
+
             let updated = false;
             const patchGroupCollection = function (groups) {
                 if (!groups) return;
@@ -11428,7 +11470,58 @@
             const xmlDoc = new DOMParser().parseFromString(buildCarenadoCT182TEisReplacementXml(), 'application/xml');
             if (!xmlDoc) return false;
 
-            const replaceByIdOrType = function (pageArr, targetId, targetType, replacement) {
+            const readNumExpr = function (expr) {
+                try {
+                    if (expr === null || expr === undefined) return NaN;
+                    if (typeof expr === 'number') return expr;
+                    if (typeof expr.getValueAsNumber === 'function') return Number(expr.getValueAsNumber());
+                    return NaN;
+                } catch (e) { return NaN; }
+            };
+
+            const needsRpmFix = function (g) {
+                const cfg = g && (g.configuration || g);
+                if (!cfg) return true;
+                const maxV = readNumExpr(cfg.maximum);
+                if (!isNaN(maxV) && maxV > 2705) return true; // C172 3000 RPM scale on SystemPage
+                if (Array.isArray(cfg.colorZones) && cfg.colorZones.length > 0) {
+                    let hasBadRed = false;
+                    let hasAnyRed = false;
+                    for (let i = 0; i < cfg.colorZones.length; i++) {
+                        const z = cfg.colorZones[i];
+                        if (z && String(z.color || '').toLowerCase() === 'red') {
+                            hasAnyRed = true;
+                            const b = readNumExpr(z.begin);
+                            if (!isNaN(b) && b > 2405) hasBadRed = true;
+                        }
+                    }
+                    return hasBadRed || !hasAnyRed;
+                }
+                return isNaN(maxV); // Allow replacement when mock/minimal gauge has no parsed metadata
+            };
+
+            const needsChtFix = function (g) {
+                const cfg = g && (g.configuration || g);
+                if (!cfg || !Array.isArray(cfg.colorZones) || cfg.colorZones.length === 0) return true;
+                for (let i = 0; i < cfg.colorZones.length; i++) {
+                    const z = cfg.colorZones[i];
+                    if (z && String(z.color || '').toLowerCase() === 'green') {
+                        const b = readNumExpr(z.begin);
+                        if (!isNaN(b) && b < 150) return true; // Carenado 100°F instead of POH 200°F
+                    }
+                }
+                return false;
+            };
+
+            const needsFuelFix = function (g) {
+                const cfg = g && (g.configuration || g);
+                if (!cfg) return true;
+                const maxV = readNumExpr(cfg.maximum);
+                if (!isNaN(maxV)) return maxV < 40; // C172 30 GAL instead of 182T 43.5 GAL
+                return true;
+            };
+
+            const replaceByIdOrType = function (pageArr, targetId, targetType, replacement, predicate) {
                 if (!Array.isArray(pageArr) || !replacement) return false;
                 for (let i = 0; i < pageArr.length; i++) {
                     const g = pageArr[i];
@@ -11437,6 +11530,9 @@
                     const idMatch = targetId && cfg && cfg.id === targetId;
                     const typeMatch = !idMatch && targetType && g.gaugeType === targetType;
                     if (idMatch || typeMatch) {
+                        if (typeof predicate === 'function' && !predicate(g)) {
+                            return false; // Upstream already fixed this gauge — yield cleanly
+                        }
                         pageArr[i] = replacement;
                         return true;
                     }
@@ -11449,24 +11545,24 @@
             if (engEl && Array.isArray(gc.enginePage)) {
                 const engParsed = inst.gaugeFactory._parseConfig(engEl);
                 if (Array.isArray(engParsed)) {
-                    if (engParsed[0] && replaceByIdOrType(gc.enginePage, 'Piston_RPMGauge', null, engParsed[0])) patched = true;
-                    if (engParsed[1] && replaceByIdOrType(gc.enginePage, 'Piston_ChtGauge', null, engParsed[1])) patched = true;
+                    if (engParsed[0] && replaceByIdOrType(gc.enginePage, 'Piston_RPMGauge', null, engParsed[0], needsRpmFix)) patched = true;
+                    if (engParsed[1] && replaceByIdOrType(gc.enginePage, 'Piston_ChtGauge', null, engParsed[1], needsChtFix)) patched = true;
                 }
             }
             const leanEl = xmlDoc.getElementsByTagName('LeanPage')[0];
             if (leanEl && Array.isArray(gc.leanPage)) {
                 const leanParsed = inst.gaugeFactory._parseConfig(leanEl);
                 if (Array.isArray(leanParsed)) {
-                    if (leanParsed[0] && replaceByIdOrType(gc.leanPage, 'Piston_RPMGauge', null, leanParsed[0])) patched = true;
-                    if (leanParsed[1] && replaceByIdOrType(gc.leanPage, 'Piston_FuelGauge', 'DoubleHorizontal', leanParsed[1])) patched = true;
+                    if (leanParsed[0] && replaceByIdOrType(gc.leanPage, 'Piston_RPMGauge', null, leanParsed[0], needsRpmFix)) patched = true;
+                    if (leanParsed[1] && replaceByIdOrType(gc.leanPage, 'Piston_FuelGauge', 'DoubleHorizontal', leanParsed[1], needsFuelFix)) patched = true;
                 }
             }
             const sysEl = xmlDoc.getElementsByTagName('SystemPage')[0];
             if (sysEl && Array.isArray(gc.systemPage)) {
                 const sysParsed = inst.gaugeFactory._parseConfig(sysEl);
                 if (Array.isArray(sysParsed)) {
-                    if (sysParsed[0] && replaceByIdOrType(gc.systemPage, 'Piston_RPMGauge', 'Circular', sysParsed[0])) patched = true;
-                    if (sysParsed[1] && replaceByIdOrType(gc.systemPage, 'Piston_FuelGauge', 'DoubleHorizontal', sysParsed[1])) patched = true;
+                    if (sysParsed[0] && replaceByIdOrType(gc.systemPage, 'Piston_RPMGauge', 'Circular', sysParsed[0], needsRpmFix)) patched = true;
+                    if (sysParsed[1] && replaceByIdOrType(gc.systemPage, 'Piston_FuelGauge', 'DoubleHorizontal', sysParsed[1], needsFuelFix)) patched = true;
                 }
             }
             if (patched) {
