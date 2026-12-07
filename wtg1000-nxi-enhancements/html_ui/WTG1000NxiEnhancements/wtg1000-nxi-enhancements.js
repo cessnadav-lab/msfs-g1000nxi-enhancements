@@ -11032,6 +11032,493 @@
     }
 
     // =========================================================================
+    // 10b. Beechcraft Baron G58 Twin-Needle MAN / RPM Dials (Engine page)
+    // =========================================================================
+    // Replaces the stock DoubleVertical MAN and RPM gauges on the Baron G58
+    // Engine page with Garmin's split twin-needle dials (left engine sweeps the
+    // left half of the dial, right engine the right half) plus the propeller
+    // sync arrow on the RPM dial. Strictly scoped to Baron G58 airframes; the
+    // XMLGaugeColumn dispatch only acts on gauges retyped to WTE_TwinDial, so
+    // it is a no-op on every other aircraft. Falls back to the stock gauge if
+    // anything goes wrong while building the dial.
+    const WTE_TWIN_DIAL_TYPE = 'WTE_TwinDial';
+    const WTE_TWIN_DIAL_IDS = { Piston_ManifoldGauge: 'man', Piston_RPMGauge: 'rpm' };
+    // Prop sync arrow: full deflection is 90 deg (horizontal), reached at this RPM split.
+    const WTE_SYNC_MAX_DEFLECTION_DEG = 90;
+    const WTE_SYNC_FULL_SCALE_RPM = 200;
+    const WTE_SYNC_SMOOTHING = 0.35;
+    const WTE_SYNC_MIN_RUNNING_RPM = 100;
+    // Baron G58 RPM scale, measured from the Garmin G58 pilot's guide graphic.
+    // [rpm, degrees from straight up]. The scale is not linear: 0 to 1700 RPM is
+    // compressed into the bottom of the arc and ticks are 200 RPM apart above that.
+    // The red arc (2700-3000) occupies the last tick interval.
+    const WTE_BARON_RPM_SCALE = [[0, 143], [1700, 118], [1900, 102], [2100, 90], [2300, 76], [2500, 63], [2700, 50], [3000, 41]];
+    const WTE_BARON_RPM_TICKS = [0, 1700, 1900, 2100, 2300, 2500, 2700, 3000];
+    // Garmin's RPM bands (green from 2000, halfway between the 1900 and 2100 ticks),
+    // used instead of the sim's (which start green at 1800).
+    const WTE_BARON_RPM_ZONES = [
+        { color: 'white', begin: 0, end: 2000 },
+        { color: 'green', begin: 2000, end: 2700 },
+        { color: 'red', begin: 2700, end: 3000 }
+    ];
+    let baronG58TwinDialsPatched = false;
+
+    function wteSvg(tag, attrs, parent) {
+        const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        if (attrs) {
+            for (let k in attrs) {
+                if (Object.prototype.hasOwnProperty.call(attrs, k)) el.setAttribute(k, String(attrs[k]));
+            }
+        }
+        if (parent) parent.appendChild(el);
+        return el;
+    }
+
+    // Azimuth in degrees: 0 = straight up, positive = clockwise.
+    function wtePolar(cx, cy, r, az) {
+        const rad = az * Math.PI / 180;
+        return { x: cx + r * Math.sin(rad), y: cy - r * Math.cos(rad) };
+    }
+
+    function wteArcPath(cx, cy, r, az1, az2) {
+        const p1 = wtePolar(cx, cy, r, az1);
+        const p2 = wtePolar(cx, cy, r, az2);
+        const sweep = az2 > az1 ? 1 : 0;
+        const large = Math.abs(az2 - az1) > 180 ? 1 : 0;
+        return 'M ' + p1.x.toFixed(2) + ' ' + p1.y.toFixed(2)
+            + ' A ' + r + ' ' + r + ' 0 ' + large + ' ' + sweep + ' ' + p2.x.toFixed(2) + ' ' + p2.y.toFixed(2);
+    }
+
+    /**
+     * Draws a Garmin-style split twin-needle dial into `container` (pure DOM, no SDK).
+     * opts: { kind: 'man'|'rpm', min, max, zones: [{color, begin, end}], quantum,
+     *         title, unit, graduation, showSync }
+     * Returns { setLeft(v), setRight(v), setAlert(bool) }.
+     */
+    function wteBuildTwinDial(container, opts) {
+        const W = 148, H = 144;
+        const cx = 74, cy = 62, R = 54;
+        const BAND_W = 7;
+        // Left engine sweeps -143 deg (min, bottom) .. -41 deg (max, top); right engine mirrors.
+        // Sweep measured from the Garmin G58 graphic.
+        const A_MIN = 143, A_MAX = 41;
+        const min = opts.min, max = opts.max;
+        const span = (max - min) || 1;
+        // Optional non-linear scale: [[value, degreesFromUp], ...] in increasing value order.
+        const scale = Array.isArray(opts.scale) && opts.scale.length >= 2 ? opts.scale : null;
+        const azMag = function (v) {
+            if (v < min) v = min;
+            if (v > max) v = max;
+            if (scale) {
+                if (v <= scale[0][0]) return scale[0][1];
+                for (let i = 1; i < scale.length; i++) {
+                    if (v <= scale[i][0]) {
+                        const a = scale[i - 1], b = scale[i];
+                        return a[1] + (b[1] - a[1]) * (v - a[0]) / ((b[0] - a[0]) || 1);
+                    }
+                }
+                return scale[scale.length - 1][1];
+            }
+            return A_MIN - (A_MIN - A_MAX) * ((v - min) / span);
+        };
+        const azLeft = function (v) { return -azMag(v); };
+        const azRight = function (v) { return azMag(v); };
+        const aBottom = azMag(min), aTop = azMag(max);
+
+        const root = document.createElement('div');
+        root.className = 'wte_twin_dial_container';
+        root.style.position = 'relative';
+        root.style.width = '100%';
+        container.appendChild(root);
+
+        const svg = wteSvg('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%' }, root);
+        svg.style.display = 'block';
+
+        // Color bands, mirrored on both halves.
+        const zones = opts.zones || [];
+        for (let i = 0; i < zones.length; i++) {
+            const z = zones[i];
+            const b = Math.max(min, Math.min(max, z.begin));
+            const e = Math.max(min, Math.min(max, z.end));
+            if (!(e > b)) continue;
+            const rBand = R - BAND_W / 2;
+            wteSvg('path', { d: wteArcPath(cx, cy, rBand, azLeft(b), azLeft(e)), fill: 'none', stroke: z.color, 'stroke-width': BAND_W }, svg);
+            wteSvg('path', { d: wteArcPath(cx, cy, rBand, azRight(e), azRight(b)), fill: 'none', stroke: z.color, 'stroke-width': BAND_W }, svg);
+        }
+
+        // Outer white scale arcs and graduation ticks.
+        wteSvg('path', { d: wteArcPath(cx, cy, R, -aBottom, -aTop), fill: 'none', stroke: 'white', 'stroke-width': 1 }, svg);
+        wteSvg('path', { d: wteArcPath(cx, cy, R, aTop, aBottom), fill: 'none', stroke: 'white', 'stroke-width': 1 }, svg);
+        let tickVals = [];
+        if (Array.isArray(opts.ticks) && opts.ticks.length >= 2) {
+            tickVals = opts.ticks.slice();
+        } else {
+            const grad = opts.graduation > 0 ? opts.graduation : span / 5;
+            for (let v = min; v <= max + 1e-6; v += grad) tickVals.push(v);
+            if (tickVals[tickVals.length - 1] < max - 1e-6) tickVals.push(max);
+        }
+        for (let i = 0; i < tickVals.length; i++) {
+            const isEnd = i === 0 || i === tickVals.length - 1;
+            const len = isEnd ? 12 : 9;
+            const azs = [azLeft(tickVals[i]), azRight(tickVals[i])];
+            for (let j = 0; j < 2; j++) {
+                const p1 = wtePolar(cx, cy, R - len, azs[j]);
+                const p2 = wtePolar(cx, cy, R, azs[j]);
+                wteSvg('line', { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, stroke: 'white', 'stroke-width': isEnd ? 1.5 : 1 }, svg);
+            }
+        }
+
+        // Scale labels: max at top, min at the bottom ends.
+        const fmtLabel = function (v) { return String(Math.round(v * 10) / 10); };
+        const maxText = fmtLabel(max), minText = fmtLabel(min);
+        const label = function (text, x, y, anchor) {
+            const t = wteSvg('text', { x: x, y: y, fill: 'white', 'font-size': 15, 'text-anchor': anchor || 'middle' }, svg);
+            t.textContent = text;
+            return t;
+        };
+        if (maxText.length <= 2) {
+            const pl = wtePolar(cx, cy, R + 2, -aTop), pr = wtePolar(cx, cy, R + 2, aTop);
+            label(maxText, pl.x - 2, pl.y - 1, 'end');
+            label(maxText, pr.x + 2, pr.y - 1, 'start');
+        } else {
+            // Single wide label (e.g. "3000"): centered between the arc tops, level with their ends.
+            const pt = wtePolar(cx, cy, R, aTop);
+            label(maxText, cx, pt.y + 3, 'middle');
+        }
+        const bl = wtePolar(cx, cy, R, -aBottom), br = wtePolar(cx, cy, R, aBottom);
+        label(minText, bl.x + 3, bl.y + 11, 'start');
+        label(minText, br.x - 3, br.y + 11, 'end');
+
+        // Title above the hub, unit below (MAN / IN HG; RPM).
+        if (opts.title) {
+            const t = wteSvg('text', { x: cx, y: cy - 16, fill: 'white', 'font-size': 16, 'text-anchor': 'middle' }, svg);
+            t.textContent = opts.title;
+        }
+        if (opts.unit) {
+            const u = wteSvg('text', { x: cx, y: cy + 26, fill: 'white', 'font-size': 14, 'text-anchor': 'middle' }, svg);
+            u.textContent = opts.unit;
+        }
+
+        // Propeller sync arrow (RPM only): points up when synced, tip swings toward the slower prop.
+        let syncGroup = null;
+        const pivot = { x: cx, y: cy + 30 };
+        if (opts.showSync) {
+            // Reference ticks at half (45 deg) and full (90 deg) deflection on each side.
+            const tickAz = [-WTE_SYNC_MAX_DEFLECTION_DEG, -WTE_SYNC_MAX_DEFLECTION_DEG / 2, WTE_SYNC_MAX_DEFLECTION_DEG / 2, WTE_SYNC_MAX_DEFLECTION_DEG];
+            for (let t = 0; t < tickAz.length; t++) {
+                const p1 = wtePolar(pivot.x, pivot.y, 20, tickAz[t]);
+                const p2 = wtePolar(pivot.x, pivot.y, 25, tickAz[t]);
+                wteSvg('line', { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, stroke: 'white', 'stroke-width': 1.5 }, svg);
+            }
+            syncGroup = wteSvg('g', null, svg);
+            wteSvg('path', {
+                d: 'M ' + pivot.x + ' ' + (pivot.y - 18) + ' l -4 6 l 3 0 l 0 12 l 2 0 l 0 -12 l 3 0 z',
+                fill: 'white', stroke: 'black', 'stroke-width': 0.4
+            }, syncGroup);
+        }
+
+        // Needles (drawn pointing up, rotated about the hub): one connected outline,
+        // thin shaft into an arrowhead that is long and steep toward the point and
+        // short and shallow at the root, where it joins the shaft.
+        const makeNeedle = function () {
+            const g = wteSvg('g', null, svg);
+            const tipY = cy - (R - 2);
+            const wideY = tipY + 11;   // widest point of the head
+            const rootY = tipY + 16;   // head joins the shaft
+            const hubY = cy - 5;
+            const HW = 5.5, SW = 0.95;  // head and shaft half-widths
+            wteSvg('path', {
+                d: 'M ' + cx + ' ' + tipY
+                    + ' L ' + (cx - HW) + ' ' + wideY + ' L ' + (cx - SW) + ' ' + rootY + ' L ' + (cx - SW) + ' ' + hubY
+                    + ' L ' + (cx + SW) + ' ' + hubY + ' L ' + (cx + SW) + ' ' + rootY + ' L ' + (cx + HW) + ' ' + wideY + ' Z',
+                fill: 'white', stroke: 'black', 'stroke-width': 0.4, 'stroke-linejoin': 'round'
+            }, g);
+            return g;
+        };
+        const needleL = makeNeedle();
+        const needleR = makeNeedle();
+        wteSvg('circle', { cx: cx, cy: cy, r: 6.5, fill: 'rgb(40,40,40)', stroke: 'rgb(90,90,90)', 'stroke-width': 0.8 }, svg);
+
+        // Digital readouts.
+        const q = opts.quantum > 0 ? opts.quantum : 1;
+        const decimals = q < 1 ? (String(q).split('.')[1] || '').length : 0;
+        const readL = wteSvg('text', { x: 4, y: H - 3, fill: 'white', 'font-size': 22, 'text-anchor': 'start' }, svg);
+        const readR = wteSvg('text', { x: W - 4, y: H - 3, fill: 'white', 'font-size': 22, 'text-anchor': 'end' }, svg);
+
+        const colorFor = function (v) {
+            for (let i = 0; i < zones.length; i++) {
+                const z = zones[i];
+                if (v >= z.begin && v <= z.end) {
+                    const c = String(z.color).toLowerCase();
+                    return (c === 'red' || c === 'yellow') ? c : 'white';
+                }
+            }
+            return 'white';
+        };
+        const fmt = function (v) {
+            const r = Math.round(v / q) * q;
+            return decimals > 0 ? r.toFixed(decimals) : String(Math.round(r));
+        };
+
+        let lastL = 0, lastR = 0, syncDeg = 0;
+        const updateSync = function () {
+            if (!syncGroup) return;
+            let target = 0;
+            if (lastL >= WTE_SYNC_MIN_RUNNING_RPM || lastR >= WTE_SYNC_MIN_RUNNING_RPM) {
+                // Left slower (L < R) -> negative -> tip deflects left, toward the slower prop.
+                target = (lastL - lastR) / WTE_SYNC_FULL_SCALE_RPM * WTE_SYNC_MAX_DEFLECTION_DEG;
+                if (target > WTE_SYNC_MAX_DEFLECTION_DEG) target = WTE_SYNC_MAX_DEFLECTION_DEG;
+                if (target < -WTE_SYNC_MAX_DEFLECTION_DEG) target = -WTE_SYNC_MAX_DEFLECTION_DEG;
+            }
+            syncDeg += (target - syncDeg) * WTE_SYNC_SMOOTHING;
+            if (Math.abs(target - syncDeg) < 0.05) syncDeg = target;
+            syncGroup.setAttribute('transform', 'rotate(' + syncDeg.toFixed(2) + ' ' + pivot.x + ' ' + pivot.y + ')');
+        };
+        const setOne = function (needle, readout, az, v) {
+            if (typeof v !== 'number' || isNaN(v)) return;
+            needle.setAttribute('transform', 'rotate(' + az.toFixed(2) + ' ' + cx + ' ' + cy + ')');
+            const txt = fmt(v);
+            if (readout.textContent !== txt) readout.textContent = txt;
+            readout.setAttribute('fill', colorFor(v));
+        };
+
+        const api = {
+            setLeft: function (v) { lastL = v; setOne(needleL, readL, azLeft(v), v); updateSync(); },
+            setRight: function (v) { lastR = v; setOne(needleR, readR, azRight(v), v); updateSync(); },
+            setAlert: function (on) {
+                const anim = on ? 'AlertBlink 1s infinite' : '';
+                readL.style.animation = anim;
+                readR.style.animation = anim;
+            }
+        };
+        api.setLeft(min);
+        api.setRight(min);
+        return api;
+    }
+
+    function wteLogicNumber(el, fallback) {
+        try {
+            if (el && typeof el.getValueAsNumber === 'function') {
+                const v = el.getValueAsNumber();
+                if (typeof v === 'number' && !isNaN(v)) return v;
+            }
+        } catch (e) {}
+        return fallback;
+    }
+
+    function wteTwinDialOptions(cfg) {
+        const kind = cfg.__wteKind || 'man';
+        const min = wteLogicNumber(cfg.minimum, 0);
+        const max = wteLogicNumber(cfg.maximum, kind === 'rpm' ? 3000 : 35);
+        const zones = [];
+        const cz = cfg.colorZones || [];
+        for (let i = 0; i < cz.length; i++) {
+            const z = cz[i];
+            zones.push({ color: z.color || 'white', begin: wteLogicNumber(z.begin, min), end: wteLogicNumber(z.end, max) });
+        }
+        const garminRpm = kind === 'rpm' && min === 0 && max === 3000;
+        if (garminRpm) {
+            zones.length = 0;
+            for (let i = 0; i < WTE_BARON_RPM_ZONES.length; i++) zones.push(WTE_BARON_RPM_ZONES[i]);
+        }
+        const style = cfg.style || {};
+        let quantum = style.textIncrement;
+        if (!(quantum > 0)) quantum = kind === 'rpm' ? 10 : 0.1;
+        let title, unit;
+        if (kind === 'rpm') {
+            title = cfg.title || cfg.unit || 'RPM';
+            unit = cfg.title ? (cfg.unit || '') : '';
+        } else {
+            title = cfg.title || 'MAN';
+            unit = cfg.unit || 'IN HG';
+        }
+        return {
+            kind: kind, min: min, max: max, zones: zones, quantum: quantum,
+            title: title, unit: unit,
+            graduation: cfg.graduationLength > 0 ? cfg.graduationLength : (kind === 'rpm' ? 500 : 5),
+            // Garmin's Baron RPM scale and bands, used only when the gauge range matches (0-3000).
+            scale: garminRpm ? WTE_BARON_RPM_SCALE : null,
+            ticks: garminRpm ? WTE_BARON_RPM_TICKS : null,
+            showSync: kind === 'rpm'
+        };
+    }
+
+    /** Renders a twin dial for `spec` into `container`. Throws on failure (caller falls back). */
+    function wteRenderTwinDial(spec, logicHost, container) {
+        const cfg = spec.configuration;
+        if (!cfg || !cfg.value1 || !cfg.value2 || !logicHost || typeof logicHost.addLogicAsNumber !== 'function') {
+            throw new Error('twin dial: missing values or logic host');
+        }
+        const wrap = document.createElement('div');
+        wrap.className = 'abstract_gauge_container' + (cfg.id ? ' ' + cfg.id : '');
+        if (cfg.id) wrap.setAttribute('data-checklist', cfg.id);
+        const dial = wteBuildTwinDial(wrap, wteTwinDialOptions(cfg));
+        const l = logicHost.addLogicAsNumber(cfg.value1, function (v) { dial.setLeft(v); }, 2);
+        const r = logicHost.addLogicAsNumber(cfg.value2, function (v) { dial.setRight(v); }, 2);
+        dial.setLeft(l);
+        dial.setRight(r);
+        if (cfg.redBlink) {
+            dial.setAlert(logicHost.addLogicAsNumber(cfg.redBlink, function (v) { dial.setAlert(v !== 0); }, 0) !== 0);
+        }
+        container.appendChild(wrap);
+    }
+
+    function installTwinDialColumnDispatch() {
+        const mod = window.g1000nximfd || window.g1000nxipfd;
+        const Col = mod && mod.XMLGaugeColumn;
+        if (!Col || !Col.prototype || typeof Col.prototype.onAfterRender !== 'function') return false;
+        if (Col.prototype.__wteTwinDialPatched) return true;
+        const orig = Col.prototype.onAfterRender;
+        Col.prototype.onAfterRender = function () {
+            const props = this.props;
+            const list = props && props.gaugeConfig;
+            let has = false;
+            if (Array.isArray(list)) {
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i] && list[i].gaugeType === WTE_TWIN_DIAL_TYPE) { has = true; break; }
+                }
+            }
+            if (!has) return orig.apply(this, arguments);
+            const container = props.ref && props.ref.instance;
+            try {
+                for (let i = 0; i < list.length; i++) {
+                    const g = list[i];
+                    if (g && g.gaugeType === WTE_TWIN_DIAL_TYPE) {
+                        let ok = false;
+                        try {
+                            wteRenderTwinDial(g, props.logicHandler, container);
+                            ok = true;
+                        } catch (e) {
+                            console.error('WTG1000NxiEnhancements: twin dial failed, using stock gauge', e);
+                        }
+                        if (!ok) {
+                            g.gaugeType = g.__wteOrigType;
+                            props.gaugeConfig = [g];
+                            orig.call(this);
+                        }
+                    } else {
+                        props.gaugeConfig = [g];
+                        orig.call(this);
+                    }
+                }
+            } finally {
+                props.gaugeConfig = list;
+            }
+        };
+        Col.prototype.__wteTwinDialPatched = true;
+        return true;
+    }
+
+    function wteFindLogicHost(inst) {
+        if (!inst) return null;
+        const named = [inst.eisXmlLogicHost, inst.xmlLogicHost];
+        for (let i = 0; i < named.length; i++) {
+            if (named[i] && typeof named[i].addLogicAsNumber === 'function') return named[i];
+        }
+        return null;
+    }
+
+    // The PFD bundle (g1000nxipfd) renders the same EIS but does not export
+    // XMLGaugeColumn, so the column dispatch can't be installed there. Instead,
+    // let WT draw the stock gauges, then insert the twin dials on the Engine
+    // page and hide the stock MAN/RPM containers (kept in place, so WT's own
+    // references stay valid). Lean/System pages are not touched.
+    function wteTrySwapTwinDialsInDom(inst, targets) {
+        const host = wteFindLogicHost(inst);
+        const eis = document.getElementsByClassName('eis')[0];
+        const page = eis && eis.querySelector('.XMLEngineDisplay');
+        if (!host || !page) return false;
+        const found = [];
+        for (let i = 0; i < targets.length; i++) {
+            const id = targets[i].g.configuration.id;
+            const stock = page.querySelector('.abstract_gauge_container.' + id);
+            if (!stock) return false;
+            found.push(stock);
+        }
+        for (let i = 0; i < targets.length; i++) {
+            const stock = found[i];
+            if (stock.__wteSwapped) continue;
+            const tmp = document.createElement('div');
+            try {
+                wteRenderTwinDial(targets[i].g, host, tmp);
+                const dial = tmp.firstChild;
+                if (dial) {
+                    dial.__wteSwapped = true;
+                    stock.parentNode.insertBefore(dial, stock);
+                    stock.style.display = 'none';
+                    stock.__wteSwapped = true;
+                }
+            } catch (e) {
+                console.error('WTG1000NxiEnhancements: twin dial failed, keeping stock gauge', e);
+                stock.__wteSwapped = true;
+            }
+        }
+        return true;
+    }
+
+    function wteScheduleTwinDialDomSwap(inst, targets) {
+        let tries = 0;
+        const tick = function () {
+            tries++;
+            let done = false;
+            try { done = wteTrySwapTwinDialsInDom(inst, targets); } catch (e) { done = true; }
+            if (!done && tries < 120) setTimeout(tick, 250);
+        };
+        setTimeout(tick, 0);
+    }
+
+    function applyBaronG58TwinDials(explicitInst) {
+        try {
+            if (!isBaronG58Airframe()) return false;
+            if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return false;
+            const insts = explicitInst ? [explicitInst] : [document.querySelector('wtg1000-mfd'), document.querySelector('wtg1000-pfd')];
+            let any = false;
+            let canDispatch = null;
+            for (let k = 0; k < insts.length; k++) {
+                const inst = insts[k];
+                const gc = inst && inst.airframeOptions && inst.airframeOptions.gaugeConfig;
+                if (!gc) continue;
+                // Engine page, plus the Lean and System pages (which also carry the MAN/RPM gauges).
+                const targets = [];      // all pages (MFD column dispatch)
+                const engTargets = [];   // Engine page only (PFD DOM swap)
+                const pages = [gc.enginePage, gc.leanPage, gc.systemPage];
+                for (let p = 0; p < pages.length; p++) {
+                    const page = pages[p];
+                    if (!Array.isArray(page)) continue;
+                    for (let i = 0; i < page.length; i++) {
+                        const g = page[i];
+                        const cfg = g && g.configuration;
+                        const kind = cfg && WTE_TWIN_DIAL_IDS[cfg.id];
+                        if (kind && g.gaugeType !== WTE_TWIN_DIAL_TYPE && cfg.value1 && cfg.value2) {
+                            targets.push({ g: g, kind: kind });
+                            if (p === 0) engTargets.push({ g: g, kind: kind });
+                        }
+                    }
+                }
+                if (targets.length === 0) continue;
+                if (canDispatch === null) canDispatch = installTwinDialColumnDispatch();
+                for (let i = 0; i < targets.length; i++) targets[i].g.configuration.__wteKind = targets[i].kind;
+                if (canDispatch) {
+                    // MFD: WT's column renders our dial in place of the stock gauge.
+                    for (let i = 0; i < targets.length; i++) {
+                        targets[i].g.__wteOrigType = targets[i].g.gaugeType;
+                        targets[i].g.gaugeType = WTE_TWIN_DIAL_TYPE;
+                    }
+                } else {
+                    // PFD (reversionary): swap in the DOM after WT renders the EIS (Engine page only;
+                    // the PFD's reversionary EIS has no Lean/System pages).
+                    if (engTargets.length > 0) wteScheduleTwinDialDomSwap(inst, engTargets);
+                }
+                any = true;
+            }
+            if (any) baronG58TwinDialsPatched = true;
+            return any;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // =========================================================================
     // 10. Beechcraft Baron G58 (MSFS 2024) Missing EIS Lean & System Pages Fix
     // =========================================================================
     let baronG58EisPatched = false;
@@ -11709,6 +12196,7 @@
                 }
                 const binder = this.binder;
                 ensureBaronG58EisLeanAndSystemPages();
+                applyBaronG58TwinDials();
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {
