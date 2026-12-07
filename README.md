@@ -172,3 +172,8 @@ Choose the path matching your simulator and edition:
 ### Uninstalling
 1. Close MSFS.
 2. Delete the `Community\wtg1000-nxi-enhancements` folder.
+
+---
+
+## Contributing
+Want to submit a bug fix or aircraft compatibility patch? See [CONTRIBUTING.md](CONTRIBUTING.md) for the quick-start fork/PR workflow and validation steps.
