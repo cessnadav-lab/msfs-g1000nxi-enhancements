@@ -1,19 +1,17 @@
 {
-    "dependencies":  [
-
-                     ],
-    "content_type":  "MISC",
-    "title":  "Garmin G1000 NXi Real-World Avionics Enhancements",
-    "manufacturer":  "Garmin / Working Title",
-    "creator":  "Community Real-World IFR Enhancement",
-    "package_version":  "2.2.7",
-    "minimum_game_version":  "1.36.2",
-    "release_notes":  {
-                          "neutral":  {
-                                          "LastUpdate":  "v2.2.7 (Build 827): Fixes G1000 ALT preselector failing to initialize or increment on MSFS 2024 / SDK v2 aircraft using initOnInput (such as COWS DA42) by publishing alt_select_is_initialized, handling accelerated delta inputs, and delegating directly to stock AltitudeSelectManager when no approach/minimums snap is active (Issue #9).",
-                                          "OlderHistory":  ""
-                                      }
-                      },
-    "package_order_hint":  "NONE",
-    "total_package_size":  "00000000000000639441"
+    "dependencies": [],
+    "content_type": "MISC",
+    "title": "Garmin G1000 NXi Real-World Avionics Enhancements",
+    "manufacturer": "Garmin / Working Title",
+    "creator": "Community Real-World IFR Enhancement",
+    "package_version": "2.2.7",
+    "minimum_game_version": "1.36.2",
+    "release_notes": {
+        "neutral": {
+            "LastUpdate": "v2.2.7 (Build 827): Fixes G1000 ALT preselector failing to initialize or increment on MSFS 2024 / SDK v2 aircraft using initOnInput (such as COWS DA42) by publishing alt_select_is_initialized, handling accelerated delta inputs, and delegating directly to stock AltitudeSelectManager when no approach/minimums snap is active (Issue #9).",
+            "OlderHistory": ""
+        }
+    },
+    "package_order_hint": "NONE",
+    "total_package_size": "00000000000000663810"
 }
