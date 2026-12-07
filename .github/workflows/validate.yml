@@ -1,0 +1,32 @@
+name: Validate G1000 NXi Plugin
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check bundle <-> src/ parity, manifest.json & layout.json integrity
+        run: node scripts/assemble.mjs --check
+
+      - name: Check JavaScript syntax
+        run: node --check wtg1000-nxi-enhancements/html_ui/WTG1000NxiEnhancements/wtg1000-nxi-enhancements.js
+
+      - name: Run automated CI regression suite
+        run: node tests/ci-validate.mjs
