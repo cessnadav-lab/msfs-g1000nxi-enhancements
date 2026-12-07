@@ -11249,6 +11249,11 @@
     // anything goes wrong while building the dial.
     const WTE_TWIN_DIAL_TYPE = 'WTE_TwinDial';
     const WTE_TWIN_DIAL_IDS = { Piston_ManifoldGauge: 'man', Piston_RPMGauge: 'rpm' };
+    // Other Garmin G58 EIS details the sim's config gets wrong (applied alongside the twin dials).
+    // Titles: Garmin labels oil pressure "OIL PRES".
+    const WTE_BARON_EIS_TITLES = { Piston_OilPressGauge: 'OIL PRES' };
+    // Fuel flow: Garmin shows "FFLOW" over "GPH", with a numeric readout (one decimal) for each engine.
+    const WTE_FFLOW_NUMERIC_IDS = { Piston_FuelFlow: true };
     // Prop sync arrow: full deflection is 90 deg (horizontal), reached at this RPM split.
     const WTE_SYNC_MAX_DEFLECTION_DEG = 90;
     const WTE_SYNC_FULL_SCALE_RPM = 200;
@@ -11569,6 +11574,48 @@
         container.appendChild(wrap);
     }
 
+    /**
+     * Adds Garmin's fuel flow numeric readout to a stock DoubleHorizontal fuel flow gauge that WT has
+     * already rendered: "FFLOW" on its own row above the gauge, the stock title changed to "GPH", and
+     * L/R values (one decimal, slightly larger than "GPH" and set a little higher, as in the Garmin graphic) at either end of that row.
+     * The stock bar and pointers are left untouched. Throws if the gauge isn't laid out as expected.
+     */
+    function wteDecorateFuelFlow(gaugeEl, spec, logicHost) {
+        const cfg = spec && spec.configuration;
+        if (!gaugeEl || gaugeEl.__wteFflowDone) return;
+        if (!cfg || !cfg.value1 || !cfg.value2 || !logicHost || typeof logicHost.addLogicAsNumber !== 'function') {
+            throw new Error('fuel flow numeric: missing values or logic host');
+        }
+        const cont = gaugeEl.querySelector('.double_horiz_container');
+        const svg = cont && cont.querySelector('svg');
+        if (!svg) throw new Error('fuel flow numeric: gauge layout not found');
+        // WT's gauge title is the <text> at y=15 (GaugeTitle in HorizontalBarGauge.tsx).
+        let title = null;
+        const texts = svg.getElementsByTagName('text');
+        for (let i = 0; i < texts.length; i++) {
+            if (texts[i].getAttribute('y') === '15') { title = texts[i]; break; }
+        }
+        if (!title) throw new Error('fuel flow numeric: title not found');
+
+        const header = document.createElement('div');
+        header.className = 'wte_fflow_header';
+        const hsvg = wteSvg('svg', { viewBox: '0 0 142 16', width: '100%' }, header);
+        hsvg.style.display = 'block';
+        const htxt = wteSvg('text', { x: 74, y: 14, fill: 'white', 'font-size': 15, 'text-anchor': 'middle' }, hsvg);
+        htxt.textContent = 'FFLOW';
+        cont.parentNode.insertBefore(header, cont);
+
+        title.textContent = 'GPH';
+        const readL = wteSvg('text', { x: 3, y: 13, fill: 'white', 'font-size': 17, 'text-anchor': 'start' }, svg);
+        const readR = wteSvg('text', { x: 139, y: 13, fill: 'white', 'font-size': 17, 'text-anchor': 'end' }, svg);
+        const fmt = function (v) { return (typeof v === 'number' && !isNaN(v)) ? Math.max(0, v).toFixed(1) : ''; };
+        const l = logicHost.addLogicAsNumber(cfg.value1, function (v) { readL.textContent = fmt(v); }, 1);
+        const r = logicHost.addLogicAsNumber(cfg.value2, function (v) { readR.textContent = fmt(v); }, 1);
+        readL.textContent = fmt(l);
+        readR.textContent = fmt(r);
+        gaugeEl.__wteFflowDone = true;
+    }
+
     function installTwinDialColumnDispatch() {
         const mod = window.g1000nximfd || window.g1000nxipfd;
         const Col = mod && mod.XMLGaugeColumn;
@@ -11581,7 +11628,7 @@
             let has = false;
             if (Array.isArray(list)) {
                 for (let i = 0; i < list.length; i++) {
-                    if (list[i] && list[i].gaugeType === WTE_TWIN_DIAL_TYPE) { has = true; break; }
+                    if (list[i] && (list[i].gaugeType === WTE_TWIN_DIAL_TYPE || list[i].__wteFflowNumeric)) { has = true; break; }
                 }
             }
             if (!has) return orig.apply(this, arguments);
@@ -11605,6 +11652,13 @@
                     } else {
                         props.gaugeConfig = [g];
                         orig.call(this);
+                        if (g && g.__wteFflowNumeric && container) {
+                            try {
+                                wteDecorateFuelFlow(container.lastElementChild, g, props.logicHandler);
+                            } catch (e) {
+                                console.error('WTG1000NxiEnhancements: fuel flow numeric readout failed, keeping stock gauge', e);
+                            }
+                        }
                     }
                 }
             } finally {
@@ -11629,7 +11683,7 @@
     // let WT draw the stock gauges, then insert the twin dials on the Engine
     // page and hide the stock MAN/RPM containers (kept in place, so WT's own
     // references stay valid). Lean/System pages are not touched.
-    function wteTrySwapTwinDialsInDom(inst, targets) {
+    function wteTrySwapTwinDialsInDom(inst, targets, fflowSpecs) {
         const host = wteFindLogicHost(inst);
         const eis = document.getElementsByClassName('eis')[0];
         const page = eis && eis.querySelector('.XMLEngineDisplay');
@@ -11640,6 +11694,21 @@
             const stock = page.querySelector('.abstract_gauge_container.' + id);
             if (!stock) return false;
             found.push(stock);
+        }
+        const fflowFound = [];
+        const fl = fflowSpecs || [];
+        for (let i = 0; i < fl.length; i++) {
+            const el = page.querySelector('.abstract_gauge_container.' + fl[i].configuration.id);
+            if (!el) return false;
+            fflowFound.push(el);
+        }
+        for (let i = 0; i < fl.length; i++) {
+            try {
+                wteDecorateFuelFlow(fflowFound[i], fl[i], host);
+            } catch (e) {
+                console.error('WTG1000NxiEnhancements: fuel flow numeric readout failed, keeping stock gauge', e);
+                fflowFound[i].__wteFflowDone = true;
+            }
         }
         for (let i = 0; i < targets.length; i++) {
             const stock = found[i];
@@ -11662,12 +11731,12 @@
         return true;
     }
 
-    function wteScheduleTwinDialDomSwap(inst, targets) {
+    function wteScheduleTwinDialDomSwap(inst, targets, fflowSpecs) {
         let tries = 0;
         const tick = function () {
             tries++;
             let done = false;
-            try { done = wteTrySwapTwinDialsInDom(inst, targets); } catch (e) { done = true; }
+            try { done = wteTrySwapTwinDialsInDom(inst, targets, fflowSpecs); } catch (e) { done = true; }
             if (!done && tries < 120) setTimeout(tick, 250);
         };
         setTimeout(tick, 0);
@@ -11687,6 +11756,7 @@
                 // Engine page, plus the Lean and System pages (which also carry the MAN/RPM gauges).
                 const targets = [];      // all pages (MFD column dispatch)
                 const engTargets = [];   // Engine page only (PFD DOM swap)
+                const fflowEng = [];     // Engine page fuel flow gauges (PFD DOM decoration)
                 const pages = [gc.enginePage, gc.leanPage, gc.systemPage];
                 for (let p = 0; p < pages.length; p++) {
                     const page = pages[p];
@@ -11694,6 +11764,13 @@
                     for (let i = 0; i < page.length; i++) {
                         const g = page[i];
                         const cfg = g && g.configuration;
+                        if (cfg && typeof WTE_BARON_EIS_TITLES[cfg.id] === 'string' && typeof cfg.title === 'string') {
+                            cfg.title = WTE_BARON_EIS_TITLES[cfg.id];
+                        }
+                        if (cfg && WTE_FFLOW_NUMERIC_IDS[cfg.id] && cfg.value1 && cfg.value2) {
+                            g.__wteFflowNumeric = true;
+                            if (p === 0) fflowEng.push(g);
+                        }
                         const kind = cfg && WTE_TWIN_DIAL_IDS[cfg.id];
                         if (kind && g.gaugeType !== WTE_TWIN_DIAL_TYPE && cfg.value1 && cfg.value2) {
                             targets.push({ g: g, kind: kind });
@@ -11713,7 +11790,7 @@
                 } else {
                     // PFD (reversionary): swap in the DOM after WT renders the EIS (Engine page only;
                     // the PFD's reversionary EIS has no Lean/System pages).
-                    if (engTargets.length > 0) wteScheduleTwinDialDomSwap(inst, engTargets);
+                    if (engTargets.length > 0 || fflowEng.length > 0) wteScheduleTwinDialDomSwap(inst, engTargets, fflowEng);
                 }
                 any = true;
             }
