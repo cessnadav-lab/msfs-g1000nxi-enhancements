@@ -254,19 +254,39 @@
             }
             proto.__wtg1000AltSnapPatched = true;
 
-            proto.changeSelectedAltitude = function (startValue, direction, useLargeIncrement) {
+            proto.changeSelectedAltitude = function (startValue, delta, useLargeIncrement) {
+                if (!delta) {
+                    return;
+                }
                 if (useLargeIncrement === undefined) {
                     useLargeIncrement = false;
                 }
                 const isMetric = !!(this.altimeterMetricSetting && this.altimeterMetricSetting.value === true);
                 if (isMetric) {
-                    return origChangeSelectedAltitude.call(this, startValue, direction, useLargeIncrement);
+                    return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
                 }
 
                 const fms = resolveActiveFmsForAltSnap();
                 const minStop = getActiveMinimumsStopFeet(fms);
                 const apprStops = collectApproachStepdownStopsFeet(fms);
                 safeSetSimVar('L:WTG1000_ALT_STOP_COUNT', 'Number', apprStops.length + (minStop !== null ? 1 : 0));
+
+                const min = typeof this.minValue === 'number' ? this.minValue : -1000;
+                const max = typeof this.maxValue === 'number' ? this.maxValue : 50000;
+                const incrSmall = typeof this.incrSmall === 'number' && this.incrSmall > 0 ? this.incrSmall : 100;
+                const incrLarge = typeof this.incrLarge === 'number' && this.incrLarge > 0 ? this.incrLarge : 1000;
+                const lockAlt = this.lockAltToStepOnIncr !== false;
+                const sv = Math.round(startValue);
+
+                // Delegate directly to stock AltitudeSelectManager whenever no approach/minimums stop
+                // snapping is needed (preserves native MSFS 2020/2024 initOnInput, DynamicSmall accel,
+                // custom stops, and alt_select_is_initialized behavior across all aircraft, e.g. COWS DA42).
+                const needsCustomSnap = (useLargeIncrement && apprStops.length > 0)
+                    || minStop !== null
+                    || (useLargeIncrement && lockAlt && (sv % incrSmall !== 0));
+                if (!needsCustomSnap) {
+                    return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
+                }
 
                 const stopSet = new Set();
                 if (this.stops && typeof this.stops.peek === 'function' && this.stops.length > 0) {
@@ -286,47 +306,42 @@
                     }
                 }
 
-                const min = typeof this.minValue === 'number' ? this.minValue : -1000;
-                const max = typeof this.maxValue === 'number' ? this.maxValue : 50000;
-                const incrSmall = typeof this.incrSmall === 'number' && this.incrSmall > 0 ? this.incrSmall : 100;
-                const incrLarge = typeof this.incrLarge === 'number' && this.incrLarge > 0 ? this.incrLarge : 1000;
-                const lockAlt = this.lockAltToStepOnIncr !== false;
-                const sv = Math.round(startValue);
-
+                const dirSign = delta > 0 ? 1 : -1;
                 let gridTarget;
                 if (useLargeIncrement) {
                     // Never downgrade outer-knob (1000-ft) rotation to 100-ft when sitting on a non-100-multiple MDA/stepdown.
                     // When on/near an approach (or stepping off a non-100 stop), align baseline to 1000-ft multiples interleaved with stops.
                     if (apprStops.length > 0 || (minStop !== null && Math.abs(sv - minStop) < 1) || (lockAlt && (sv % incrSmall !== 0))) {
-                        gridTarget = direction === 1
+                        const extraSteps = (Math.abs(delta) > 1) ? ((Math.abs(delta) - 1) * dirSign * incrLarge) : 0;
+                        gridTarget = (dirSign > 0
                             ? (Math.ceil((sv + 1) / incrLarge) * incrLarge)
-                            : (Math.floor((sv - 1) / incrLarge) * incrLarge);
+                            : (Math.floor((sv - 1) / incrLarge) * incrLarge)) + extraSteps;
                     } else {
-                        gridTarget = sv + direction * incrLarge;
+                        gridTarget = sv + delta * incrLarge;
                     }
                 } else {
-                    const roundFunc = direction === 1 ? Math.floor : Math.ceil;
+                    const roundFunc = dirSign > 0 ? Math.floor : Math.ceil;
                     const base = lockAlt ? (roundFunc(sv / incrSmall) * incrSmall) : sv;
-                    gridTarget = base + direction * incrSmall;
+                    gridTarget = base + delta * incrSmall;
                 }
 
                 if (stopSet.size > 0) {
                     let bestStop = null;
                     stopSet.forEach(function (s) {
-                        if (direction === 1) {
+                        if (dirSign > 0) {
                             if (s > startValue + 0.5 && (bestStop === null || s < bestStop)) {
                                 bestStop = s;
                             }
-                        } else if (direction === -1) {
+                        } else {
                             if (s < startValue - 0.5 && (bestStop === null || s > bestStop)) {
                                 bestStop = s;
                             }
                         }
                     });
                     if (bestStop !== null) {
-                        if (direction === 1 && bestStop < gridTarget) {
+                        if (dirSign > 0 && bestStop < gridTarget) {
                             gridTarget = bestStop;
-                        } else if (direction === -1 && bestStop > gridTarget) {
+                        } else if (dirSign < 0 && bestStop > gridTarget) {
                             gridTarget = bestStop;
                         }
                     }
@@ -341,6 +356,16 @@
                         this.isLocked = true;
                         this.lockDebounceTimer.schedule(function () { selfMgr.isLocked = false; }, 250);
                     }
+                }
+
+                // Required by MSFS 2024 / SDK v2 AltitudeSelectManager (initOnInput: true, e.g. COWS DA42):
+                // publish alt_select_is_initialized and set isInitialized=true so the PFD selected altitude box
+                // leaves '------' and subsequent knob turns increment from the current selected altitude.
+                if (this.isInitialized === false) {
+                    if (this.publisher && typeof this.publisher.pub === 'function') {
+                        this.publisher.pub('alt_select_is_initialized', true, true, true);
+                    }
+                    this.isInitialized = true;
                 }
             };
         } catch (e) {

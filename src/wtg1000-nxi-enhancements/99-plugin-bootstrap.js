@@ -71,8 +71,8 @@
                 if (binder && binder.menuSystem) {
                     installEasyUsabilityMenuHooks(binder.menuSystem);
                 }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 826);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 826);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 827);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 827);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }
