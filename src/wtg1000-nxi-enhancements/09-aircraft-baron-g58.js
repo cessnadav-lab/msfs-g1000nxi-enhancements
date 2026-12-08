@@ -221,6 +221,8 @@
     const WTE_BARON_EIS_TITLES = { Piston_OilPressGauge: 'OIL PRES' };
     // Fuel flow: Garmin shows "FFLOW" over "GPH", with a numeric readout (one decimal) for each engine.
     const WTE_FFLOW_NUMERIC_IDS = { Piston_FuelFlow: true };
+    // Fuel quantity: Garmin labels the scale "0" and ">75", clear of the L/R pointers.
+    const WTE_FUEL_QTY_IDS = { Piston_FuelGauge: true };
     // Fuel flow scale per the Garmin G58 graphic: 0-30 GPH with nine evenly spaced ticks between the
     // end marks (every 3 GPH), no bar below the first tick, green to the ninth tick, red in the last
     // segment. Applied only when the gauge's range is 0-30.
@@ -302,8 +304,10 @@
      * Returns { setLeft(v), setRight(v), setAlert(bool) }.
      */
     function wteBuildTwinDial(container, opts) {
-        const W = 148, H = 144;
-        const cx = 74, cy = 62, R = 54;
+        // Height trimmed 144 -> 132 (hub raised 6, readouts tucked under the scale labels) so the
+        // Baron's full EIS column, with both dials and the FFLOW row, fits above the softkeys.
+        const W = 148, H = 132;
+        const cx = 74, cy = 56, R = 54;
         const BAND_W = 7;
         // Left engine sweeps -143 deg (min, bottom) .. -41 deg (max, top); right engine mirrors.
         // Sweep measured from the Garmin G58 graphic.
@@ -448,8 +452,8 @@
         // Digital readouts.
         const q = opts.quantum > 0 ? opts.quantum : 1;
         const decimals = q < 1 ? (String(q).split('.')[1] || '').length : 0;
-        const readL = wteSvg('text', { x: 4, y: H - 3, fill: 'white', 'font-size': 22, 'text-anchor': 'start' }, svg);
-        const readR = wteSvg('text', { x: W - 4, y: H - 3, fill: 'white', 'font-size': 22, 'text-anchor': 'end' }, svg);
+        const readL = wteSvg('text', { x: 4, y: H - 2, fill: 'white', 'font-size': 22, 'text-anchor': 'start' }, svg);
+        const readR = wteSvg('text', { x: W - 4, y: H - 2, fill: 'white', 'font-size': 22, 'text-anchor': 'end' }, svg);
 
         const colorFor = function (v) {
             for (let i = 0; i < zones.length; i++) {
@@ -594,9 +598,9 @@
 
         const header = document.createElement('div');
         header.className = 'wte_fflow_header';
-        const hsvg = wteSvg('svg', { viewBox: '0 0 142 16', width: '100%' }, header);
+        const hsvg = wteSvg('svg', { viewBox: '0 0 142 14', width: '100%' }, header);
         hsvg.style.display = 'block';
-        const htxt = wteSvg('text', { x: 74, y: 14, fill: 'white', 'font-size': 15, 'text-anchor': 'middle' }, hsvg);
+        const htxt = wteSvg('text', { x: 74, y: 13, fill: 'white', 'font-size': 15, 'text-anchor': 'middle' }, hsvg);
         htxt.textContent = 'FFLOW';
         cont.parentNode.insertBefore(header, cont);
 
@@ -611,6 +615,34 @@
         gaugeEl.__wteFflowDone = true;
     }
 
+    /**
+     * Fuel quantity: drops the "0" / ">75" scale labels below the L/R pointers (which otherwise cover
+     * the end label when the tanks are near full) by extending WT's svg downward. Only the bottom edge
+     * moves, so the horizontal scale and the absolutely positioned pointers stay aligned.
+     */
+    function wteDecorateFuelQty(gaugeEl) {
+        if (!gaugeEl || gaugeEl.__wteFuelQtyDone) return;
+        const svg = gaugeEl.querySelector('.double_horiz_container svg');
+        const labels = svg && svg.querySelector('.ticklabels');
+        if (!labels) throw new Error('fuel qty labels: gauge layout not found');
+        svg.setAttribute('viewBox', '0 0 142 62');
+        const texts = labels.getElementsByTagName('text');
+        for (let i = 0; i < texts.length; i++) texts[i].setAttribute('y', '61');
+    // End label ">75" is wider than the stock centred slot; right-align it to the scale end.
+    if (texts.length > 1) {
+        const last = texts[texts.length - 1];
+        last.setAttribute('text-anchor', 'end');
+        last.setAttribute('x', '142');
+    }
+        gaugeEl.__wteFuelQtyDone = true;
+    }
+
+    /** Applies whichever post-render decorations a stock gauge spec is tagged for. */
+    function wteDecorateGauge(gaugeEl, spec, logicHost) {
+        if (spec.__wteFflowNumeric) wteDecorateFuelFlow(gaugeEl, spec, logicHost);
+        if (spec.__wteFuelQty) wteDecorateFuelQty(gaugeEl);
+    }
+
     function installTwinDialColumnDispatch() {
         const mod = window.g1000nximfd || window.g1000nxipfd;
         const Col = mod && mod.XMLGaugeColumn;
@@ -623,7 +655,7 @@
             let has = false;
             if (Array.isArray(list)) {
                 for (let i = 0; i < list.length; i++) {
-                    if (list[i] && (list[i].gaugeType === WTE_TWIN_DIAL_TYPE || list[i].__wteFflowNumeric)) { has = true; break; }
+                    if (list[i] && (list[i].gaugeType === WTE_TWIN_DIAL_TYPE || list[i].__wteFflowNumeric || list[i].__wteFuelQty)) { has = true; break; }
                 }
             }
             if (!has) return orig.apply(this, arguments);
@@ -647,11 +679,11 @@
                     } else {
                         props.gaugeConfig = [g];
                         orig.call(this);
-                        if (g && g.__wteFflowNumeric && container) {
+                        if (g && (g.__wteFflowNumeric || g.__wteFuelQty) && container) {
                             try {
-                                wteDecorateFuelFlow(container.lastElementChild, g, props.logicHandler);
+                                wteDecorateGauge(container.lastElementChild, g, props.logicHandler);
                             } catch (e) {
-                                console.error('WTG1000NxiEnhancements: fuel flow numeric readout failed, keeping stock gauge', e);
+                                console.error('WTG1000NxiEnhancements: EIS gauge decoration failed, keeping stock gauge', e);
                             }
                         }
                     }
@@ -699,10 +731,9 @@
         }
         for (let i = 0; i < fl.length; i++) {
             try {
-                wteDecorateFuelFlow(fflowFound[i], fl[i], host);
+                wteDecorateGauge(fflowFound[i], fl[i], host);
             } catch (e) {
-                console.error('WTG1000NxiEnhancements: fuel flow numeric readout failed, keeping stock gauge', e);
-                fflowFound[i].__wteFflowDone = true;
+                console.error('WTG1000NxiEnhancements: EIS gauge decoration failed, keeping stock gauge', e);
             }
         }
         for (let i = 0; i < targets.length; i++) {
@@ -751,7 +782,7 @@
                 // Engine page, plus the Lean and System pages (which also carry the MAN/RPM gauges).
                 const targets = [];      // all pages (MFD column dispatch)
                 const engTargets = [];   // Engine page only (PFD DOM swap)
-                const fflowEng = [];     // Engine page fuel flow gauges (PFD DOM decoration)
+                const fflowEng = [];     // Engine page gauges to decorate after render (PFD DOM path)
                 const pages = [gc.enginePage, gc.leanPage, gc.systemPage];
                 for (let p = 0; p < pages.length; p++) {
                     const page = pages[p];
@@ -767,6 +798,11 @@
                         }
                         if (cfg && WTE_FFLOW_NUMERIC_IDS[cfg.id] && cfg.value1 && cfg.value2) {
                             g.__wteFflowNumeric = true;
+                            if (p === 0) fflowEng.push(g);
+                        }
+                        if (cfg && WTE_FUEL_QTY_IDS[cfg.id]) {
+                            if (wteLogicNumber(cfg.maximum, NaN) === 75) cfg.endText = '>75';
+                            g.__wteFuelQty = true;
                             if (p === 0) fflowEng.push(g);
                         }
                         const kind = cfg && WTE_TWIN_DIAL_IDS[cfg.id];
