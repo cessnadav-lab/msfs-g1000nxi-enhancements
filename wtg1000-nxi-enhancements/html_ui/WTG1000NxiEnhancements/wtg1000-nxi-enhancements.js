@@ -11254,6 +11254,34 @@
     const WTE_BARON_EIS_TITLES = { Piston_OilPressGauge: 'OIL PRES' };
     // Fuel flow: Garmin shows "FFLOW" over "GPH", with a numeric readout (one decimal) for each engine.
     const WTE_FFLOW_NUMERIC_IDS = { Piston_FuelFlow: true };
+    // Fuel flow scale per the Garmin G58 graphic: 0-30 GPH with nine evenly spaced ticks between the
+    // end marks (every 3 GPH), no bar below the first tick, green to the ninth tick, red in the last
+    // segment. Applied only when the gauge's range is 0-30.
+    const WTE_BARON_FFLOW_SCALE = {
+        min: 0, max: 30, graduation: 3,
+        zones: [{ color: 'green', begin: 3, end: 27 }, { color: 'red', begin: 27, end: 30 }]
+    };
+
+    // A constant stand-in for a CompositeLogicXMLElement (WT reads zone limits with getValueAsNumber).
+    function wteConstLogic(v) {
+        return {
+            getValueAsNumber: function () { return v; },
+            getValueAsString: function () { return String(v); }
+        };
+    }
+
+    function wteApplyBaronFuelFlowScale(cfg) {
+        const sc = WTE_BARON_FFLOW_SCALE;
+        if (wteLogicNumber(cfg.minimum, NaN) !== sc.min || wteLogicNumber(cfg.maximum, NaN) !== sc.max) return false;
+        cfg.graduationLength = sc.graduation;
+        const zones = [];
+        for (let i = 0; i < sc.zones.length; i++) {
+            const z = sc.zones[i];
+            zones.push({ color: z.color, begin: wteConstLogic(z.begin), end: wteConstLogic(z.end) });
+        }
+        cfg.colorZones = zones;
+        return true;
+    }
     // Prop sync arrow: full deflection is 90 deg (horizontal), reached at this RPM split.
     const WTE_SYNC_MAX_DEFLECTION_DEG = 90;
     const WTE_SYNC_FULL_SCALE_RPM = 200;
@@ -11766,6 +11794,9 @@
                         const cfg = g && g.configuration;
                         if (cfg && typeof WTE_BARON_EIS_TITLES[cfg.id] === 'string' && typeof cfg.title === 'string') {
                             cfg.title = WTE_BARON_EIS_TITLES[cfg.id];
+                        }
+                        if (cfg && WTE_FFLOW_NUMERIC_IDS[cfg.id]) {
+                            try { wteApplyBaronFuelFlowScale(cfg); } catch (e) {}
                         }
                         if (cfg && WTE_FFLOW_NUMERIC_IDS[cfg.id] && cfg.value1 && cfg.value2) {
                             g.__wteFflowNumeric = true;
