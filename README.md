@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.7` / `Build 827`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.8` / `Build 828`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.7.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.8.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -48,9 +48,16 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.7` (`Build 827`)
+## Release Notes — `v2.2.8` (`Build 828`)
 
-### What's New in `v2.2.7`
+### What's New in `v2.2.8`
+- **Authentic Garmin Beechcraft Baron G58 EIS Dials & Gauge Polish (PRs #10 & #11 — thanks `@cessnadav-lab`!)**:
+  - **Split Twin-Needle `MAN` & `RPM` Dials**: Replaces the stock vertical bars on the Baron G58 `Engine`, `Lean`, and `System` pages (and PFD Reversionary mode) with Garmin's split twin-needle SVG dials (left engine sweeps left half, right engine mirrors right half), authentic non-linear Baron G58 RPM scale (`0, 1700–3000`, green `2000–2700`, red `2700–3000`), and a smoothed **propeller sync arrow** deflecting toward the slower prop.
+  - **`FFLOW` Gauge & Numeric Readouts**: Uses Garmin's `0–30 GPH` scale (3-GPH ticks, green `3–27`, red `27–30`), `"FFLOW"` over `"GPH"` layout, and live 1-decimal L/R numeric fuel-flow readouts.
+  - **`OIL PRES` & `FUEL QTY` Polish**: Corrects the oil pressure label to `"OIL PRES"` and shifts the `"0"` / `">75"` fuel quantity scale labels cleanly below the L/R pointers so they are never obscured at full fuel.
+  - Strictly scoped to Baron G58 airframes with automatic fallback to stock gauges — zero impact on any other MSFS 2020 or MSFS 2024 aircraft.
+
+### Recent Fixes (`v2.2.7`)
 - **Fix ALT Preselector Not Working on MSFS 2024 / `initOnInput` Aircraft (e.g., COWS DA42) (#9)**:
   - In MSFS 2024 (`msfs-sdk` v2), `AltitudeSelectManager` moved `alt_select_is_initialized` publication and `this.isInitialized = true` from `handleKeyEvent()` into `changeSelectedAltitude()` (and introduced multi-step accelerated `delta` inputs). Our approach-stepdown wrapper previously omitted that initialization handoff, leaving aircraft configured with `initOnInput: true` stuck uninitialized (`------`) and resetting `startValue` on every ALT knob turn.
   - `changeSelectedAltitude` now delegates directly to stock `AltitudeSelectManager` whenever no approach/minimums stop snapping is active, properly handles accelerated multi-step `delta` values and `delta === 0`, and always publishes `alt_select_is_initialized` + sets `this.isInitialized = true` when snapping is active.
@@ -148,7 +155,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.7.zip` from GitHub Releases and extract it.
+2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.8.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -162,7 +169,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.7\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.8\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).
