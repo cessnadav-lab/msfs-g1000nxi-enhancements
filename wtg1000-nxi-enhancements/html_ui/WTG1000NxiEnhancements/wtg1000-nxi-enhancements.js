@@ -12386,6 +12386,46 @@
         min: 0, max: 37, caution: 13
     };
 
+    // Fuel flow leaning pointer (Garmin G1000 EIS guide for the A36/G36, table 7.2.1 "Fuel Flow Leaning"):
+    // a leaning reference for Max Power Climb (MPC) and Cruise Climb, by altitude in 2000 ft steps.
+    // [altitude ft, MPC GPH, Cruise Climb GPH]. Altitude is pressure altitude (the guide only says
+    // "altitude"); it is clamped to the table's range.
+    const WTE_G36_LEAN_TABLE = [
+        [0, 25.7, 23.7], [2000, 25.7, 23.7], [4000, 25.1, 23.1], [6000, 24.0, 22.0], [8000, 22.4, 20.4],
+        [10000, 20.9, 18.9], [12000, 19.6, 17.6], [14000, 18.8, 16.8], [16000, 17.9, 15.9]
+    ];
+    // Shown above 2530 RPM (MPC column), or while fuel flow is above the Cruise Climb value (Cruise
+    // Climb column). Once shown, it stays up until RPM is clearly below the threshold and fuel flow is
+    // clearly below the Cruise Climb value, so leaning to the pointer in a cruise climb doesn't hide it.
+    const WTE_G36_LEAN_MPC_RPM = 2530;
+    const WTE_G36_LEAN_RPM_HYST = 20;
+    const WTE_G36_LEAN_FF_HYST = 1.5;
+
+    /**
+     * Leaning pointer target. Pure function (testable): returns { show, target, mpc }.
+     * `wasShown` is the previous `show`, for the hysteresis.
+     */
+    function wteG36LeaningTarget(altFt, rpm, ffGph, wasShown) {
+        const t = WTE_G36_LEAN_TABLE;
+        let alt = Number(altFt) || 0;
+        if (alt < t[0][0]) alt = t[0][0];
+        if (alt > t[t.length - 1][0]) alt = t[t.length - 1][0];
+        let mpcVal = t[t.length - 1][1], ccVal = t[t.length - 1][2];
+        for (let i = 1; i < t.length; i++) {
+            if (alt <= t[i][0]) {
+                const a = t[i - 1], b = t[i];
+                const f = (alt - a[0]) / ((b[0] - a[0]) || 1);
+                mpcVal = a[1] + (b[1] - a[1]) * f;
+                ccVal = a[2] + (b[2] - a[2]) * f;
+                break;
+            }
+        }
+        const mpc = rpm > WTE_G36_LEAN_MPC_RPM - (wasShown ? WTE_G36_LEAN_RPM_HYST : 0);
+        const climb = ffGph > ccVal - (wasShown ? WTE_G36_LEAN_FF_HYST : 0);
+        const show = rpm > 500 && (mpc || climb);
+        return { show: show, target: mpc ? mpcVal : ccVal, mpc: mpc };
+    }
+
     // CHT pointer label. The real EIS shows the hottest cylinder's number; the sim models one CHT,
     // so this is fixed.
     const WTE_G36_CHT_CYLINDER = '2';
@@ -12570,6 +12610,7 @@
         for (let i = 0; i < texts.length; i++) {
             if (texts[i].getAttribute('x') === '134' && texts[i].getAttribute('text-anchor') === 'end') { value = texts[i]; break; }
         }
+        wteAddG36LeaningPointer(svg, spec, logicHost);
         if (value) {
             const cfg = spec.configuration;
             // Inline style wins over the fill attribute WT keeps setting from the color zones.
@@ -12581,6 +12622,49 @@
             }
         }
         gaugeEl.__wteG36FflowDone = true;
+    }
+
+    /**
+     * Cyan leaning pointer under the FFLOW bar. Its position comes from a computed logic element
+     * registered with WT's logic host, so WT evaluates it in its own update loop and calls back only
+     * when the (rounded) target changes. The element returns -1 while the pointer should be hidden.
+     */
+    function wteAddG36LeaningPointer(svg, spec, logicHost) {
+        if (!logicHost || typeof logicHost.addLogicAsNumber !== 'function') return;
+        const cfg = spec.configuration || {};
+        const gMin = wteLogicNumber(cfg.minimum, WTE_G36_FFLOW.min);
+        const gMax = wteLogicNumber(cfg.maximum, WTE_G36_FFLOW.max);
+        const width = 123; // WT's single horizontal bar: x 11 .. 134 (value shown on the title row)
+        const g = wteSvg('g', { class: 'wte_lean_pointer' }, svg);
+        // Points up at the bar's baseline (y=35), body above the end labels.
+        wteSvg('path', { d: 'M 0 36 l 4 4 l 0 6 l -8 0 l 0 -6 z', fill: 'rgb(0,220,230)', stroke: 'black', 'stroke-width': 0.5 }, g);
+        g.style.display = 'none';
+        let shown = false;
+        const lean = {
+            getValueAsNumber: function () {
+                try {
+                    const alt = SimVar.GetSimVarValue('PRESSURE ALTITUDE', 'feet');
+                    const rpm = SimVar.GetSimVarValue('PROP RPM:1', 'rpm');
+                    let ff = wteLogicNumber(cfg.value1, NaN);
+                    if (isNaN(ff)) ff = SimVar.GetSimVarValue('ENG FUEL FLOW GPH:1', 'gallons per hour');
+                    const r = wteG36LeaningTarget(alt, rpm, ff, shown);
+                    shown = r.show;
+                    return r.show ? r.target : -1;
+                } catch (e) {
+                    return -1;
+                }
+            },
+            getValueAsString: function () { return String(this.getValueAsNumber()); }
+        };
+        const place = function (v) {
+            if (!(v >= 0)) { g.style.display = 'none'; return; }
+            let f = (v - gMin) / ((gMax - gMin) || 1);
+            if (f < 0) f = 0;
+            if (f > 1) f = 1;
+            g.setAttribute('transform', 'translate(' + (11 + f * width).toFixed(2) + ' 0)');
+            g.style.display = '';
+        };
+        place(logicHost.addLogicAsNumber(lean, place, 1));
     }
 
     /** FUEL QTY: quarter ticks long, eighth ticks short (WT draws them all one length). */
@@ -12720,6 +12804,7 @@
         window.__WTG1000_G36_HELPER__ = {
             isBonanzaG36Airframe: isBonanzaG36Airframe,
             wteG36GaugeRole: wteG36GaugeRole,
+            wteG36LeaningTarget: wteG36LeaningTarget,
             applyBonanzaG36EisFixes: applyBonanzaG36EisFixes,
             singleDialType: WTE_SINGLE_DIAL_TYPE,
             isBonanzaG36Patched: function () { return bonanzaG36EisPatched; }

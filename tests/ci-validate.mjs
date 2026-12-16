@@ -355,6 +355,21 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(fuel.__wteFuelQty, true);
   assert.equal(typeof fuel.__wteDecorate, 'function');
 
+  // Fuel flow leaning pointer (Garmin table 7.2.1, pressure altitude)
+  const near = (a, b) => Math.abs(a - b) < 0.01;
+  let r = h.wteG36LeaningTarget(0, 2700, 27, false);
+  assert.ok(r.show && r.mpc && near(r.target, 25.7), 'MPC at sea level');
+  r = h.wteG36LeaningTarget(5000, 2500, 24, false);
+  assert.ok(r.show && !r.mpc && near(r.target, 22.55), 'cruise climb at 5000 ft interpolates');
+  r = h.wteG36LeaningTarget(5000, 2500, 22.0, true);
+  assert.ok(r.show, 'stays shown when leaned to the cruise-climb target');
+  r = h.wteG36LeaningTarget(8000, 2300, 14, true);
+  assert.ok(!r.show, 'hidden in cruise');
+  r = h.wteG36LeaningTarget(20000, 2700, 18, false);
+  assert.ok(r.show && near(r.target, 17.9), 'clamped above 16000 ft');
+  r = h.wteG36LeaningTarget(0, 0, 0, false);
+  assert.ok(!r.show, 'hidden with the engine stopped');
+
   // Idempotent: a second pass changes nothing
   assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: gc } }), false);
   assert.equal(man.gaugeType, h.singleDialType);
