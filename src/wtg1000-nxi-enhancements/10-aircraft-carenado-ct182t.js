@@ -372,6 +372,9 @@
             // Cessna 182T / T182T usable fuel presets: 64 GAL (tabs) and 87 GAL (full usable)
             tabsGal = 64;
             fullGal = 87;
+        } else if (bonanzaG36PagesAdded) {
+            // Beechcraft Bonanza G36: 74 GAL full usable (the G36 has no tabs preset)
+            fullGal = 74;
         } else {
             return;
         }
@@ -393,7 +396,7 @@
                     }
                 }
             };
-            setPreset(7, tabsGal);
+            if (tabsGal > 0) setPreset(7, tabsGal);
             setPreset(8, fullGal);
         } catch (e) {}
     }

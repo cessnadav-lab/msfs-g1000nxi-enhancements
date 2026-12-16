@@ -339,21 +339,45 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(ff.configuration.style.valuePos, 1);
   assert.equal(ff.configuration.style.valuePrecision, 1);
   assert.equal(ff.configuration.colorZones[0].begin.getValueAsNumber(), 3);
-  assert.equal(ff.configuration.colorZones[1].begin.getValueAsNumber(), 27);
+  assert.equal(ff.configuration.colorZones[1].begin.getValueAsNumber(), 27.4);
   assert.equal(cht.configuration.graduationLength, undefined);
   assert.equal(cht.configuration.cursorText1, '2');
   assert.equal(oilp.configuration.title, 'OIL PRES');
   assert.equal(alt.__wteG36Done, undefined, 'ALT LOAD untouched');
   assert.equal(alt.configuration.colorZones.length, 1);
-  const vz = volts.configuration.colorZones.map(z => [z.color, +z.begin.getValueAsNumber().toFixed(2), +z.end.getValueAsNumber().toFixed(2)]);
-  assert.equal(vz.map(z => z[0]).join(','), 'yellow,green,yellow');
-  assert.ok(vz[1][1] > 28 && vz[1][2] < 31.5, 'narrow green band');
+  const vz = volts.configuration.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber());
+  assert.equal(vz.join(','), 'yellow:10-24,green:24-30,yellow:30-33', 'Garmin bus volts bands');
+  assert.equal(volts.configuration.maximum.getValueAsNumber(), 33);
   assert.equal(fuel.configuration.maximum.getValueAsNumber(), 37);
   assert.equal(fuel.configuration.endText, '37');
   assert.equal(fuel.configuration.graduationHasText, false);
   assert.equal(fuel.configuration.graduationLength, 37 / 8);
   assert.equal(fuel.__wteFuelQty, true);
   assert.equal(typeof fuel.__wteDecorate, 'function');
+
+  // Stock panel.xml IDs win over titles
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { id: 'Piston_VoltsGauge', title: 'whatever' } }), 'volts');
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Circular', configuration: { id: 'MANIN_Gauge', title: 'MAN IN' } }), 'man');
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Cylinder', configuration: { id: 'WTE_G36_CHT', title: 'CHT' } }), null, 'Lean CHT bar graph is not the Engine CHT gauge');
+
+  // Lean & System pages (stock G36 has neither): added on the MFD, ENDUR replaced by the H:MM formatter
+  const g36Pages = { enginePage: [{}] };
+  const parsedXml = {};
+  assert.equal(h.ensureBonanzaG36EisLeanAndSystemPages({
+    airframeOptions: { gaugeConfig: g36Pages },
+    gaugeFactory: { _parseConfig: (el) => { parsedXml[el.tagName] = el.innerXml; return el.tagName === 'SystemPage'
+      ? [{ gaugeType: 'Text', configuration: { class: 'wte_g36_endur', right: { content: 'stub' } } }]
+      : [{ tag: el.tagName }]; } }
+  }), true);
+  assert.ok(parsedXml.LeanPage.includes('<Type>Cylinder</Type>') && parsedXml.LeanPage.includes('FFLOW GPH'));
+  assert.ok(parsedXml.SystemPage.includes('L:WT1000_Fuel_GalRemaining') && parsedXml.SystemPage.includes('ALT LOAD %'));
+  assert.equal(typeof g36Pages.systemPage[0].configuration.right.content.getValueAsString, 'function');
+  assert.equal(h.wteG36FormatEndurance(74, 13.5), '5:28', 'Garmin graphic: 74.0 GAL / 13.5 GPH');
+  assert.equal(h.wteG36FormatEndurance(10, 10), '1:00');
+  assert.equal(h.wteG36FormatEndurance(74, 0), '--:--');
+  // Pages already present (e.g. a mod's panel.xml): untouched
+  const g36Full = { enginePage: [{}], leanPage: [1], systemPage: [2] };
+  assert.equal(h.ensureBonanzaG36EisLeanAndSystemPages({ airframeOptions: { gaugeConfig: g36Full }, gaugeFactory: { _parseConfig: () => [{}] } }), false);
 
   // Fuel flow leaning pointer (Garmin table 7.2.1, pressure altitude)
   const near = (a, b) => Math.abs(a - b) < 0.01;

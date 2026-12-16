@@ -12255,6 +12255,9 @@
             // Cessna 182T / T182T usable fuel presets: 64 GAL (tabs) and 87 GAL (full usable)
             tabsGal = 64;
             fullGal = 87;
+        } else if (bonanzaG36PagesAdded) {
+            // Beechcraft Bonanza G36: 74 GAL full usable (the G36 has no tabs preset)
+            fullGal = 74;
         } else {
             return;
         }
@@ -12276,7 +12279,7 @@
                     }
                 }
             };
-            setPreset(7, tabsGal);
+            if (tabsGal > 0) setPreset(7, tabsGal);
             setPreset(8, fullGal);
         } catch (e) {}
     }
@@ -12307,9 +12310,11 @@
     //   - FFLOW GPH: ticks every 3 GPH, green 3-27 / red 27-30, digital readout on the title row.
     //   - CHT: no ticks, cylinder number in the pointer. OIL PRESS -> OIL PRES. BUS VOLTS: Garmin's
     //     narrower green band. FUEL QTY: 0-37 scale, eighth ticks (quarters long), "0" / "37" only.
-    // Gauges are recognised by title (the G36's gauge IDs aren't known yet), and every change is
-    // applied to the gauge configuration before WT renders it, using the shared helpers and the
-    // custom-gauge dispatch in section 10b. Strictly scoped to the G36.
+    // Also adds the Lean and System pages (the stock G36 panel.xml defines only the Engine page;
+    // WT implements both pages and their softkeys once the config declares them), written to the
+    // Garmin G36 graphics. Gauges are recognised by the stock panel.xml IDs (title as a fallback),
+    // and every change is applied to the gauge configuration before WT renders it, using the shared
+    // helpers and the custom-gauge dispatch in section 10b. Strictly scoped to the G36.
     let bonanzaG36EisPatched = false;
 
     function isBonanzaG36Airframe() {
@@ -12365,24 +12370,29 @@
         title: 'RPM'
     };
 
-    // Fuel flow: 0-30 GPH, ticks every 3 (10 divisions), no bar below 3, green 3-27, red 27-30.
+    // Fuel flow: 0-30 GPH, ticks every 3 (10 divisions), no bar below 3, green 3-27.4, red 27.4-30
+    // (the red starts just past the 27 tick in the Garmin graphic; 27.4 is also the stock limit).
     const WTE_G36_FFLOW = {
         min: 0, max: 30, graduation: 3,
-        zones: [{ color: 'green', begin: 3, end: 27 }, { color: 'red', begin: 27, end: 30 }]
+        zones: [{ color: 'green', begin: 3, end: 27.4 }, { color: 'red', begin: 27.4, end: 30 }]
     };
 
     // FFLOW digital readout size: Garmin's digits are ~1.2x the title (15). "25.5" at 18 still clears
     // "FFLOW GPH" on the title row.
     const WTE_G36_FFLOW_VALUE_FONT = 18;
 
-    // Bus volts: Garmin's bands as fractions of the gauge's own range (measured from the graphic):
-    // bare line, then yellow, a narrow green, and yellow at the top. Provisional until the stock
-    // range is confirmed; then these can become volts.
-    const WTE_G36_VOLTS_BANDS = [
-        { color: 'yellow', begin: 0.306, end: 0.73 },
-        { color: 'green', begin: 0.73, end: 0.91 },
-        { color: 'yellow', begin: 0.91, end: 1 }
-    ];
+    // Bus volts: green 24-30 V (the Garmin EIS guide's BUS VOLTS reversion limits are < 24 and > 30),
+    // on a 0-33 V scale: with that scale the band edges land exactly where the Garmin graphic draws
+    // them (yellow from 10 V at 0.31 of the bar, green 0.73-0.91, yellow to the end). The stock gauge
+    // is 0-24 V with bands at 5/12/20/24.
+    const WTE_G36_VOLTS = {
+        min: 0, max: 33,
+        zones: [
+            { color: 'yellow', begin: 10, end: 24 },
+            { color: 'green', begin: 24, end: 30 },
+            { color: 'yellow', begin: 30, end: 33 }
+        ]
+    };
 
     // Fuel quantity: 0-37 gal per tank (usable), red radial at 0, yellow below 13 gal (the
     // EIS reversion threshold), green above. Ticks at every eighth of the scale.
@@ -12434,12 +12444,20 @@
     // so this is fixed.
     const WTE_G36_CHT_CYLINDER = '2';
 
-    /** Classifies a stock G36 Engine-page gauge spec by its title/unit text (and gauge type). */
+    // Stock G36 (MSFS 2024) panel.xml Engine-page gauge IDs.
+    const WTE_G36_GAUGE_IDS = {
+        MANIN_Gauge: 'man', Piston_RPMGauge: 'rpm', Piston_FFlowGauge: 'fflow', Piston_ChtGauge: 'cht',
+        Piston_OilPressGauge: 'oilp', Piston_VoltsGauge: 'volts', Piston_FuelGauge: 'fuel'
+    };
+
+    /** Classifies a stock G36 gauge spec: by stock ID, else by title/unit text (and gauge type). */
     function wteG36GaugeRole(g) {
         const cfg = g && g.configuration;
         if (!cfg) return null;
-        const text = (String(cfg.title || '') + ' ' + String(cfg.unit || '')).toUpperCase().replace(/\s+/g, ' ');
+        if (cfg.id && WTE_G36_GAUGE_IDS[cfg.id]) return WTE_G36_GAUGE_IDS[cfg.id];
         const type = String(g.gaugeType || '');
+        if (type === 'Cylinder' || type === 'TwinCylinder' || type === 'Text') return null;
+        const text = (String(cfg.title || '') + ' ' + String(cfg.unit || '')).toUpperCase().replace(/\s+/g, ' ');
         if (type === 'Circular' && /\bMAN\b/.test(text)) return 'man';
         if (type === 'Circular' && /\bRPM\b/.test(text)) return 'rpm';
         if (/FFLOW|FUEL FLOW/.test(text)) return 'fflow';
@@ -12727,15 +12745,9 @@
                 break;
             }
             case 'volts': {
-                const vMin = wteLogicNumber(cfg.minimum, NaN);
-                const vMax = wteLogicNumber(cfg.maximum, NaN);
-                if (isNaN(vMin) || isNaN(vMax) || !(vMax > vMin)) return null;
-                const bands = [];
-                for (let i = 0; i < WTE_G36_VOLTS_BANDS.length; i++) {
-                    const b = WTE_G36_VOLTS_BANDS[i];
-                    bands.push({ color: b.color, begin: vMin + b.begin * (vMax - vMin), end: vMin + b.end * (vMax - vMin) });
-                }
-                cfg.colorZones = wteConstZones(bands);
+                cfg.minimum = wteConstLogic(WTE_G36_VOLTS.min);
+                cfg.maximum = wteConstLogic(WTE_G36_VOLTS.max);
+                cfg.colorZones = wteConstZones(WTE_G36_VOLTS.zones);
                 break;
             }
             case 'fuel': {
@@ -12759,6 +12771,125 @@
         return role;
     }
 
+    // -------------------------------------------------------------------------
+    // Lean and System pages (Garmin G36 graphics). Built as panel XML and run through WT's own parser,
+    // like the Baron pages in section 10. MAN/RPM use the stock IDs so they become Garmin dials too.
+    // -------------------------------------------------------------------------
+    let bonanzaG36PagesAdded = false;
+
+    // EGT and CHT bar graphs in deg C, as in the Garmin G36 Lean page graphic.
+    const WTE_G36_EGT_C = { min: 540, max: 870 };
+    const WTE_G36_CHT_C = { min: 90, max: 250 };
+
+    function buildBonanzaG36LeanAndSystemXml() {
+        const ff = '<Simvar name="ENG FUEL FLOW GPH:1" unit="gallons per hour"/>';
+        const rem = '<Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>';
+        const fix = function (p, inner) { return '<ToFixed precision="' + p + '">' + inner + '</ToFixed>'; };
+        const header = function (label) {
+            return '<Text><Style><Margins><Top>4</Top></Margins></Style><Left>------</Left><Center>' + label + '</Center><Right>------</Right></Text>';
+        };
+        const row = function (label, valueXml) { return '<Text><Left>' + label + '</Left><Right>' + valueXml + '</Right></Text>'; };
+        const dials = [
+            '<Gauge><Type>Circular</Type><ID>MANIN_Gauge</ID><Title>MAN IN HG</Title>',
+            '<Minimum>10</Minimum><Maximum>35</Maximum>',
+            '<Value><Simvar name="RECIP ENG MANIFOLD PRESSURE:1" unit="inHG"/></Value>',
+            '<ColorZone><Color>green</Color><Begin>15</Begin><End>29.6</End></ColorZone></Gauge>',
+            '<Gauge><Type>Circular</Type><ID>Piston_RPMGauge</ID><Title/><Unit>RPM</Unit>',
+            '<Minimum>0</Minimum><Maximum>3000</Maximum><Style><TextIncrement>10</TextIncrement></Style>',
+            '<Value><Simvar name="PROP RPM:1" unit="rpm"/></Value>',
+            '<ColorZone><Color>green</Color><Begin>1800</Begin><End>2700</End></ColorZone>',
+            '<ColorZone><Color>red</Color><Begin>2700</Begin><End>3000</End></ColorZone></Gauge>'
+        ].join('');
+        const cylinder = function (id, title, simvar, range, style) {
+            return '<Gauge><Type>Cylinder</Type><ID>' + id + '</ID><Title>' + title + '</Title><Unit>\u00B0C</Unit>'
+                + '<Rows>13</Rows><Columns>6</Columns><Minimum>' + range.min + '</Minimum><Maximum>' + range.max + '</Maximum>'
+                + '<TempOrder>1,4,2,5,3,6</TempOrder><Value><Simvar name="' + simvar + '" unit="celsius"/></Value>'
+                + '<Style>' + style + '<TextIncrement>1</TextIncrement></Style></Gauge>';
+        };
+        const leanXml = '<LeanPage>' + dials
+            + row('FFLOW GPH', fix(1, ff))
+            + cylinder('WTE_G36_EGT', 'EGT', 'GENERAL ENG EXHAUST GAS TEMPERATURE:1', WTE_G36_EGT_C, '<ShowPeak>True</ShowPeak>')
+            + cylinder('WTE_G36_CHT', 'CHT', 'ENG CYLINDER HEAD TEMPERATURE:1', WTE_G36_CHT_C, '')
+            + '</LeanPage>';
+        const ffOn = '<Greater>' + ff + '<Constant>0.2</Constant></Greater>';
+        const sysXml = '<SystemPage>' + dials
+            + header('SYSTEM')
+            + row('OIL \u00B0C', fix(0, '<Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/>'))
+            + row('OIL PSI', fix(1, '<Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/>'))
+            + header('FUEL CALC')
+            + row('FFLOW GPH', fix(1, ff))
+            + row('GAL REM', fix(1, rem))
+            + row('GAL USED', fix(1, '<Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/>'))
+            // ENDUR is H:MM; its value is replaced after parsing by wteG36EnduranceLogic.
+            + '<Text id="wte_g36_endur"><Left>ENDUR</Left><Right><Constant>--:--</Constant></Right></Text>'
+            + row('RANGE NM', '<If><Condition>' + ffOn + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
+            + header('ELECTRICAL')
+            // ALT LOAD in percent: alternator 1 is rated 100 A, alternator 2 (standby) 20 A.
+            + '<Text><Left>1</Left><Center>ALT LOAD %</Center><Right>2</Right></Text>'
+            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Multiply><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/><Constant>5</Constant></Multiply>') + '</Right></Text>'
+            + '<Text><Left>1</Left><Center>BUS VOLTS</Center><Right>2</Right></Text>'
+            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/>') + '</Right></Text>'
+            + '</SystemPage>';
+        return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';
+    }
+
+    /** "H:MM" endurance from the WT fuel computer's gallons remaining and the current fuel flow. */
+    function wteG36FormatEndurance(galRem, gph) {
+        if (!(gph > 0.2) || !(galRem >= 0)) return '--:--';
+        // Minutes truncated, as Garmin does (74.0 GAL at 13.5 GPH = 5.48 h -> "5:28" in the G36 graphic).
+        const totalMin = Math.floor((galRem / gph) * 60 + 1e-9);
+        const h = Math.floor(totalMin / 60), m = totalMin % 60;
+        return h + ':' + (m < 10 ? '0' : '') + m;
+    }
+
+    const wteG36EnduranceLogic = {
+        getValueAsString: function () {
+            try {
+                return wteG36FormatEndurance(
+                    SimVar.GetSimVarValue('L:WT1000_Fuel_GalRemaining', 'gallon'),
+                    SimVar.GetSimVarValue('ENG FUEL FLOW GPH:1', 'gallons per hour'));
+            } catch (e) {
+                return '--:--';
+            }
+        },
+        getValueAsNumber: function () { return 0; }
+    };
+
+    /** MFD only (the reversionary PFD shows just the Engine page). Adds whichever page is missing. */
+    function ensureBonanzaG36EisLeanAndSystemPages(explicitInst) {
+        try {
+            if (!isMfdContext && !explicitInst) return false;
+            if (!isBonanzaG36Airframe()) return false;
+            const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
+                ? document.querySelector('wtg1000-mfd') : null);
+            if (!inst || !inst.airframeOptions || !inst.airframeOptions.gaugeConfig || !inst.gaugeFactory) return false;
+            const gc = inst.airframeOptions.gaugeConfig;
+            if (gc.leanPage && gc.systemPage) return false;
+            if (typeof inst.gaugeFactory._parseConfig !== 'function' || typeof DOMParser === 'undefined') return false;
+            const xmlDoc = new DOMParser().parseFromString(buildBonanzaG36LeanAndSystemXml(), 'application/xml');
+            if (!xmlDoc) return false;
+            let patched = false;
+            const pages = [['leanPage', 'LeanPage'], ['systemPage', 'SystemPage']];
+            for (let i = 0; i < pages.length; i++) {
+                if (gc[pages[i][0]]) continue;
+                const el = xmlDoc.getElementsByTagName(pages[i][1])[0];
+                const parsed = el ? inst.gaugeFactory._parseConfig(el) : null;
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                    for (let j = 0; j < parsed.length; j++) {
+                        const c = parsed[j] && parsed[j].configuration;
+                        if (c && c.class === 'wte_g36_endur' && c.right) c.right.content = wteG36EnduranceLogic;
+                    }
+                    gc[pages[i][0]] = parsed;
+                    patched = true;
+                }
+            }
+            if (patched) bonanzaG36PagesAdded = true;
+            return patched;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function applyBonanzaG36EisFixes(explicitInst) {
         try {
             if (!isBonanzaG36Airframe()) return false;
@@ -12770,17 +12901,29 @@
                 const inst = insts[k];
                 const gc = inst && inst.airframeOptions && inst.airframeOptions.gaugeConfig;
                 if (!gc || !Array.isArray(gc.enginePage)) continue;
-                const dials = [];        // MAN / RPM specs
-                const decorated = [];    // stock gauges to touch up after WT renders them
-                for (let i = 0; i < gc.enginePage.length; i++) {
-                    const g = gc.enginePage[i];
-                    if (g && g.__wteG36Done) continue;
-                    const role = wteApplyG36GaugeFixes(g);
-                    if (!role) continue;
-                    g.__wteG36Done = true;
-                    any = true;
-                    if (role === 'man' || role === 'rpm') dials.push(g);
-                    else if (wteNeedsDecoration(g)) decorated.push(g);
+                const dials = [];        // MAN / RPM specs (all pages)
+                const engDials = [];     // ... on the Engine page (the PFD swap handles only those)
+                const decorated = [];    // stock Engine-page gauges to touch up after WT renders them
+                const pageNames = ['enginePage', 'leanPage', 'systemPage'];
+                for (let p = 0; p < pageNames.length; p++) {
+                    const list = gc[pageNames[p]];
+                    if (!Array.isArray(list)) continue;
+                    for (let i = 0; i < list.length; i++) {
+                        const g = list[i];
+                        if (!g || g.__wteG36Done) continue;
+                        const r = wteG36GaugeRole(g);
+                        if (!r || (p > 0 && r !== 'man' && r !== 'rpm')) continue;
+                        const role = wteApplyG36GaugeFixes(g);
+                        if (!role) continue;
+                        g.__wteG36Done = true;
+                        any = true;
+                        if (role === 'man' || role === 'rpm') {
+                            dials.push(g);
+                            if (p === 0) engDials.push(g);
+                        } else if (wteNeedsDecoration(g)) {
+                            decorated.push(g);
+                        }
+                    }
                 }
                 if (dials.length === 0 && decorated.length === 0) continue;
                 if (canDispatch === null) canDispatch = installTwinDialColumnDispatch();
@@ -12793,7 +12936,7 @@
                 } else {
                     // PFD (reversionary): swap the dials in after WT draws the stock Engine page.
                     const targets = [];
-                    for (let i = 0; i < dials.length; i++) targets.push({ g: dials[i], render: wteRenderSingleDial });
+                    for (let i = 0; i < engDials.length; i++) targets.push({ g: engDials[i], render: wteRenderSingleDial });
                     wteScheduleTwinDialDomSwap(inst, targets, decorated);
                 }
             }
@@ -12811,6 +12954,9 @@
             wteG36GaugeRole: wteG36GaugeRole,
             wteG36LeaningTarget: wteG36LeaningTarget,
             applyBonanzaG36EisFixes: applyBonanzaG36EisFixes,
+            buildBonanzaG36LeanAndSystemXml: buildBonanzaG36LeanAndSystemXml,
+            ensureBonanzaG36EisLeanAndSystemPages: ensureBonanzaG36EisLeanAndSystemPages,
+            wteG36FormatEndurance: wteG36FormatEndurance,
             singleDialType: WTE_SINGLE_DIAL_TYPE,
             isBonanzaG36Patched: function () { return bonanzaG36EisPatched; }
         };
@@ -12872,6 +13018,7 @@
                 const binder = this.binder;
                 ensureBaronG58EisLeanAndSystemPages();
                 applyBaronG58TwinDials();
+                ensureBonanzaG36EisLeanAndSystemPages();
                 applyBonanzaG36EisFixes();
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
