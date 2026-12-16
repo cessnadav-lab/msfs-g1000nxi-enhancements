@@ -71,6 +71,10 @@
         zones: [{ color: 'green', begin: 3, end: 27 }, { color: 'red', begin: 27, end: 30 }]
     };
 
+    // FFLOW digital readout size: Garmin's digits are ~1.2x the title (15). "25.5" at 18 still clears
+    // "FFLOW GPH" on the title row.
+    const WTE_G36_FFLOW_VALUE_FONT = 18;
+
     // Bus volts: Garmin's bands as fractions of the gauge's own range (measured from the graphic):
     // bare line, then yellow, a narrow green, and yellow at the top. Provisional until the stock
     // range is confirmed; then these can become volts.
@@ -299,7 +303,7 @@
         for (let i = 0; i < texts.length; i++) texts[i].setAttribute('y', '48');
     }
 
-    /** FFLOW: show the "0" / "30" labels, and keep the readout white unless it's in the red. */
+    /** FFLOW: show the "0" / "30" labels; readout Garmin-sized and white unless it's in the red. */
     function wteDecorateG36FuelFlow(gaugeEl, spec, logicHost) {
         if (gaugeEl.__wteG36FflowDone) return;
         wteShowSingleHorizEndLabels(gaugeEl);
@@ -312,6 +316,7 @@
         }
         wteAddG36LeaningPointer(svg, spec, logicHost);
         if (value) {
+            value.setAttribute('font-size', String(WTE_G36_FFLOW_VALUE_FONT));
             const cfg = spec.configuration;
             // Inline style wins over the fill attribute WT keeps setting from the color zones.
             const paint = function (v) { value.style.fill = (v >= WTE_G36_FFLOW.zones[1].begin) ? 'red' : 'white'; };
