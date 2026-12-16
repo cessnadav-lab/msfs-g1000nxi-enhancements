@@ -291,6 +291,75 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
   assert.deepEqual(fuelEvents.map(e => e.d.amount), [136, 194]);
 });
 
+test('bonanza_g36_eis_engine_page_and_non_regression', () => {
+  const h = sandbox.__WTG1000_G36_HELPER__;
+  assert.ok(h, '__WTG1000_G36_HELPER__ must be exposed');
+  const num = (v) => ({ getValueAsNumber: () => v, getValueAsString: () => String(v) });
+  const zone = (color, b, e) => ({ color, begin: num(b), end: num(e) });
+  const makeGc = () => ({
+    enginePage: [
+      { gaugeType: 'Circular', configuration: { title: 'MAN', unit: 'IN', minimum: num(0), maximum: num(40), value1: num(25), style: {} } },
+      { gaugeType: 'Circular', configuration: { title: '', unit: 'RPM', minimum: num(0), maximum: num(3000), value1: num(2400), style: {} } },
+      { gaugeType: 'Horizontal', configuration: { title: 'FFLOW', unit: 'GPH', minimum: num(0), maximum: num(30), value1: num(12), graduationLength: 3, style: {} } },
+      { gaugeType: 'Horizontal', configuration: { title: 'CHT', unit: '', minimum: num(100), maximum: num(500), value1: num(350), graduationLength: 50, style: {} } },
+      { gaugeType: 'Horizontal', configuration: { title: 'OIL PRESS', unit: '', minimum: num(0), maximum: num(100), value1: num(50), style: {} } },
+      { gaugeType: 'DoubleHorizontal', configuration: { title: 'ALT LOAD', unit: '', minimum: num(0), maximum: num(100), value1: num(20), value2: num(20), colorZones: [zone('green', 0, 90)], style: {} } },
+      { gaugeType: 'DoubleHorizontal', configuration: { title: 'BUS VOLTS', unit: '', minimum: num(20), maximum: num(32), value1: num(28), value2: num(28), colorZones: [zone('green', 24, 30)], style: {} } },
+      { gaugeType: 'DoubleHorizontal', configuration: { title: 'FUEL QTY', unit: 'GAL', minimum: num(0), maximum: num(40), value1: num(30), value2: num(30), graduationLength: 10, graduationHasText: true, style: {} } }
+    ]
+  });
+
+  // C172 and Baron G58 untouched
+  simvars['TITLE'] = 'Cessna Skyhawk G1000 Asobo';
+  simvars['ATC MODEL'] = 'C172';
+  simvars['NUMBER OF ENGINES'] = 1;
+  const c172 = makeGc();
+  assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: c172 } }), false);
+  assert.equal(c172.enginePage[0].gaugeType, 'Circular');
+  simvars['TITLE'] = 'Beech Baron G58 Asobo';
+  simvars['ATC MODEL'] = 'BE58';
+  simvars['NUMBER OF ENGINES'] = 2;
+  assert.equal(h.isBonanzaG36Airframe(), false);
+
+  // G36 (MFD: column dispatch available)
+  simvars['TITLE'] = 'Beechcraft Bonanza G36';
+  simvars['ATC MODEL'] = 'BE36';
+  simvars['NUMBER OF ENGINES'] = 1;
+  sandbox.g1000nximfd.XMLGaugeColumn = class { onAfterRender() {} };
+  const gc = makeGc();
+  assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: gc } }), true);
+  const [man, rpm, ff, cht, oilp, alt, volts, fuel] = gc.enginePage;
+  assert.equal(man.gaugeType, h.singleDialType);
+  assert.equal(man.__wteDialOpts.min, 10);
+  assert.equal(man.__wteDialOpts.max, 35);
+  assert.equal(man.__wteDialOpts.title, 'MAN IN HG');
+  assert.equal(rpm.gaugeType, h.singleDialType);
+  assert.equal(rpm.__wteDialOpts.ticks.length, 8);
+  assert.equal(ff.configuration.graduationLength, 3);
+  assert.equal(ff.configuration.style.valuePos, 1);
+  assert.equal(ff.configuration.style.valuePrecision, 1);
+  assert.equal(ff.configuration.colorZones[0].begin.getValueAsNumber(), 3);
+  assert.equal(ff.configuration.colorZones[1].begin.getValueAsNumber(), 27);
+  assert.equal(cht.configuration.graduationLength, undefined);
+  assert.equal(cht.configuration.cursorText1, '2');
+  assert.equal(oilp.configuration.title, 'OIL PRES');
+  assert.equal(alt.__wteG36Done, undefined, 'ALT LOAD untouched');
+  assert.equal(alt.configuration.colorZones.length, 1);
+  const vz = volts.configuration.colorZones.map(z => [z.color, +z.begin.getValueAsNumber().toFixed(2), +z.end.getValueAsNumber().toFixed(2)]);
+  assert.equal(vz.map(z => z[0]).join(','), 'yellow,green,yellow');
+  assert.ok(vz[1][1] > 28 && vz[1][2] < 31.5, 'narrow green band');
+  assert.equal(fuel.configuration.maximum.getValueAsNumber(), 37);
+  assert.equal(fuel.configuration.endText, '37');
+  assert.equal(fuel.configuration.graduationHasText, false);
+  assert.equal(fuel.configuration.graduationLength, 37 / 8);
+  assert.equal(fuel.__wteFuelQty, true);
+  assert.equal(typeof fuel.__wteDecorate, 'function');
+
+  // Idempotent: a second pass changes nothing
+  assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: gc } }), false);
+  assert.equal(man.gaugeType, h.singleDialType);
+});
+
 test('carenado_ct182t_vspeeds_eis_and_upstream_yielding_guards', () => {
   const h = sandbox.__WTG1000_EIS_HELPER__;
   const mkSet = (name, def, val) => ({ definition: { name, defaultValue: def }, value: val, set(v) { this.value = v; } });

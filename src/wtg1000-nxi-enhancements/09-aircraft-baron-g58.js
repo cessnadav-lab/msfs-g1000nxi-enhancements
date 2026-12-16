@@ -215,6 +215,10 @@
     // it is a no-op on every other aircraft. Falls back to the stock gauge if
     // anything goes wrong while building the dial.
     const WTE_TWIN_DIAL_TYPE = 'WTE_TwinDial';
+    // Custom gauge types drawn by this plugin instead of WT: gaugeType -> function (spec, logicHost, container).
+    // A renderer appends one gauge element to `container` and throws on failure (the stock gauge is then used).
+    // Other aircraft sections register their own types here (e.g. the G36 single-needle dial).
+    const WTE_CUSTOM_GAUGE_RENDERERS = {};
     const WTE_TWIN_DIAL_IDS = { Piston_ManifoldGauge: 'man', Piston_RPMGauge: 'rpm' };
     // Other Garmin G58 EIS details the sim's config gets wrong (applied alongside the twin dials).
     // Titles: Garmin labels oil pressure "OIL PRES".
@@ -572,6 +576,7 @@
         }
         container.appendChild(wrap);
     }
+    WTE_CUSTOM_GAUGE_RENDERERS[WTE_TWIN_DIAL_TYPE] = wteRenderTwinDial;
 
     /**
      * Adds Garmin's fuel flow numeric readout to a stock DoubleHorizontal fuel flow gauge that WT has
@@ -628,19 +633,27 @@
         svg.setAttribute('viewBox', '0 0 142 62');
         const texts = labels.getElementsByTagName('text');
         for (let i = 0; i < texts.length; i++) texts[i].setAttribute('y', '61');
-    // End label ">75" is wider than the stock centred slot; right-align it to the scale end.
-    if (texts.length > 1) {
-        const last = texts[texts.length - 1];
-        last.setAttribute('text-anchor', 'end');
-        last.setAttribute('x', '142');
-    }
+        // End label (">75") is wider than the stock centred slot; right-align it to the scale end.
+        if (texts.length > 1) {
+            const last = texts[texts.length - 1];
+            last.setAttribute('text-anchor', 'end');
+            last.setAttribute('x', '142');
+        }
         gaugeEl.__wteFuelQtyDone = true;
     }
 
-    /** Applies whichever post-render decorations a stock gauge spec is tagged for. */
+    /**
+     * Applies whichever post-render decorations a stock gauge spec is tagged for. `__wteDecorate` is an
+     * optional per-spec function (gaugeEl, spec, logicHost) that other aircraft sections can attach.
+     */
     function wteDecorateGauge(gaugeEl, spec, logicHost) {
         if (spec.__wteFflowNumeric) wteDecorateFuelFlow(gaugeEl, spec, logicHost);
         if (spec.__wteFuelQty) wteDecorateFuelQty(gaugeEl);
+        if (typeof spec.__wteDecorate === 'function') spec.__wteDecorate(gaugeEl, spec, logicHost);
+    }
+
+    function wteNeedsDecoration(spec) {
+        return !!(spec && (spec.__wteFflowNumeric || spec.__wteFuelQty || typeof spec.__wteDecorate === 'function'));
     }
 
     function installTwinDialColumnDispatch() {
@@ -655,7 +668,7 @@
             let has = false;
             if (Array.isArray(list)) {
                 for (let i = 0; i < list.length; i++) {
-                    if (list[i] && (list[i].gaugeType === WTE_TWIN_DIAL_TYPE || list[i].__wteFflowNumeric || list[i].__wteFuelQty)) { has = true; break; }
+                    if (list[i] && (WTE_CUSTOM_GAUGE_RENDERERS[list[i].gaugeType] || wteNeedsDecoration(list[i]))) { has = true; break; }
                 }
             }
             if (!has) return orig.apply(this, arguments);
@@ -663,13 +676,14 @@
             try {
                 for (let i = 0; i < list.length; i++) {
                     const g = list[i];
-                    if (g && g.gaugeType === WTE_TWIN_DIAL_TYPE) {
+                    const render = g && WTE_CUSTOM_GAUGE_RENDERERS[g.gaugeType];
+                    if (render) {
                         let ok = false;
                         try {
-                            wteRenderTwinDial(g, props.logicHandler, container);
+                            render(g, props.logicHandler, container);
                             ok = true;
                         } catch (e) {
-                            console.error('WTG1000NxiEnhancements: twin dial failed, using stock gauge', e);
+                            console.error('WTG1000NxiEnhancements: custom gauge failed, using stock gauge', e);
                         }
                         if (!ok) {
                             g.gaugeType = g.__wteOrigType;
@@ -679,7 +693,7 @@
                     } else {
                         props.gaugeConfig = [g];
                         orig.call(this);
-                        if (g && (g.__wteFflowNumeric || g.__wteFuelQty) && container) {
+                        if (wteNeedsDecoration(g) && container) {
                             try {
                                 wteDecorateGauge(container.lastElementChild, g, props.logicHandler);
                             } catch (e) {
@@ -741,7 +755,7 @@
             if (stock.__wteSwapped) continue;
             const tmp = document.createElement('div');
             try {
-                wteRenderTwinDial(targets[i].g, host, tmp);
+                (targets[i].render || wteRenderTwinDial)(targets[i].g, host, tmp);
                 const dial = tmp.firstChild;
                 if (dial) {
                     dial.__wteSwapped = true;
