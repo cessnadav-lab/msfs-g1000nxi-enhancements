@@ -54,6 +54,8 @@
                 const binder = this.binder;
                 ensureBaronG58EisLeanAndSystemPages();
                 applyBaronG58TwinDials();
+                ensureBonanzaG36EisLeanAndSystemPages();
+                applyBonanzaG36EisFixes();
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {

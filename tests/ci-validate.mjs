@@ -291,6 +291,125 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
   assert.deepEqual(fuelEvents.map(e => e.d.amount), [136, 194]);
 });
 
+test('bonanza_g36_eis_engine_page_and_non_regression', () => {
+  const h = sandbox.__WTG1000_G36_HELPER__;
+  assert.ok(h, '__WTG1000_G36_HELPER__ must be exposed');
+  const num = (v) => ({ getValueAsNumber: () => v, getValueAsString: () => String(v) });
+  const zone = (color, b, e) => ({ color, begin: num(b), end: num(e) });
+  const makeGc = () => ({
+    enginePage: [
+      { gaugeType: 'Circular', configuration: { title: 'MAN', unit: 'IN', minimum: num(0), maximum: num(40), value1: num(25), style: {} } },
+      { gaugeType: 'Circular', configuration: { title: '', unit: 'RPM', minimum: num(0), maximum: num(3000), value1: num(2400), style: {} } },
+      { gaugeType: 'Horizontal', configuration: { title: 'FFLOW', unit: 'GPH', minimum: num(0), maximum: num(30), value1: num(12), graduationLength: 3, style: {} } },
+      { gaugeType: 'Horizontal', configuration: { title: 'CHT', unit: '', minimum: num(100), maximum: num(500), value1: num(350), graduationLength: 50, style: {} } },
+      { gaugeType: 'Horizontal', configuration: { title: 'OIL PRESS', unit: '', minimum: num(0), maximum: num(100), value1: num(50), style: {} } },
+      { gaugeType: 'DoubleHorizontal', configuration: { title: 'ALT LOAD', unit: '', minimum: num(0), maximum: num(100), value1: num(20), value2: num(20), colorZones: [zone('green', 0, 90)], style: {} } },
+      { gaugeType: 'DoubleHorizontal', configuration: { title: 'BUS VOLTS', unit: '', minimum: num(20), maximum: num(32), value1: num(28), value2: num(28), colorZones: [zone('green', 24, 30)], style: {} } },
+      { gaugeType: 'DoubleHorizontal', configuration: { title: 'FUEL QTY', unit: 'GAL', minimum: num(0), maximum: num(40), value1: num(30), value2: num(30), graduationLength: 10, graduationHasText: true, style: {} } }
+    ]
+  });
+
+  // C172 and Baron G58 untouched
+  simvars['TITLE'] = 'Cessna Skyhawk G1000 Asobo';
+  simvars['ATC MODEL'] = 'C172';
+  simvars['NUMBER OF ENGINES'] = 1;
+  const c172 = makeGc();
+  assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: c172 } }), false);
+  assert.equal(c172.enginePage[0].gaugeType, 'Circular');
+  simvars['TITLE'] = 'Beech Baron G58 Asobo';
+  simvars['ATC MODEL'] = 'BE58';
+  simvars['NUMBER OF ENGINES'] = 2;
+  assert.equal(h.isBonanzaG36Airframe(), false);
+
+  // G36 (MFD: column dispatch available)
+  simvars['TITLE'] = 'Beechcraft Bonanza G36';
+  simvars['ATC MODEL'] = 'BE36';
+  simvars['NUMBER OF ENGINES'] = 1;
+  sandbox.g1000nximfd.XMLGaugeColumn = class { onAfterRender() {} };
+  const gc = makeGc();
+  assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: gc } }), true);
+  const [man, rpm, ff, cht, oilp, alt, volts, fuel] = gc.enginePage;
+  assert.equal(man.gaugeType, h.singleDialType);
+  assert.equal(man.__wteDialOpts.min, 10);
+  assert.equal(man.__wteDialOpts.max, 35);
+  assert.equal(man.__wteDialOpts.title, 'MAN IN HG');
+  assert.equal(rpm.gaugeType, h.singleDialType);
+  assert.equal(rpm.__wteDialOpts.ticks.length, 8);
+  assert.equal(ff.configuration.graduationLength, 3);
+  assert.equal(ff.configuration.style.valuePos, 1);
+  assert.equal(ff.configuration.style.valuePrecision, 1);
+  assert.equal(ff.configuration.colorZones[0].begin.getValueAsNumber(), 3);
+  assert.equal(ff.configuration.colorZones[1].begin.getValueAsNumber(), 27.4);
+  assert.equal(cht.configuration.graduationLength, undefined);
+  assert.equal(cht.configuration.cursorText1, '2');
+  assert.equal(oilp.configuration.title, 'OIL PRES');
+  assert.equal(alt.__wteG36Done, undefined, 'ALT LOAD untouched');
+  assert.equal(alt.configuration.colorZones.length, 1);
+  const vz = volts.configuration.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber());
+  assert.equal(vz.join(','), 'yellow:10-24,green:24-30,yellow:30-33', 'Garmin bus volts bands');
+  assert.equal(volts.configuration.maximum.getValueAsNumber(), 33);
+  assert.equal(fuel.configuration.maximum.getValueAsNumber(), 37);
+  assert.equal(fuel.configuration.endText, '37');
+  assert.equal(fuel.configuration.graduationHasText, false);
+  assert.equal(fuel.configuration.graduationLength, 37 / 8);
+  assert.equal(fuel.__wteFuelQty, true);
+  assert.equal(typeof fuel.__wteDecorate, 'function');
+
+  // MSFS 2020 G36: FFLOW gauge has an empty title (a stock text row above shows the number) -> no second readout
+  const ff2020 = { airframeOptions: { gaugeConfig: { enginePage: [
+    { gaugeType: 'Horizontal', configuration: { id: 'Piston_FFlowGauge', title: '', unit: '', minimum: num(0), maximum: num(30), value1: num(12), style: {} } }
+  ] } } };
+  assert.equal(h.applyBonanzaG36EisFixes(ff2020), true);
+  const ff20 = ff2020.airframeOptions.gaugeConfig.enginePage[0];
+  assert.equal(ff20.configuration.style.valuePos, undefined, 'no title-row readout when the title is empty (MSFS 2020)');
+  assert.equal(ff20.configuration.graduationLength, 3, 'scale still applied');
+  assert.equal(ff20.configuration.endText, '30');
+  assert.equal(typeof ff20.__wteDecorate, 'function', 'leaning pointer still applied');
+
+  // Stock panel.xml IDs win over titles
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { id: 'Piston_VoltsGauge', title: 'whatever' } }), 'volts');
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Circular', configuration: { id: 'MANIN_Gauge', title: 'MAN IN' } }), 'man');
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Cylinder', configuration: { id: 'WTE_G36_CHT', title: 'CHT' } }), null, 'Lean CHT bar graph is not the Engine CHT gauge');
+
+  // Lean & System pages (stock G36 has neither): added on the MFD, ENDUR replaced by the H:MM formatter
+  const g36Pages = { enginePage: [{}] };
+  const parsedXml = {};
+  assert.equal(h.ensureBonanzaG36EisLeanAndSystemPages({
+    airframeOptions: { gaugeConfig: g36Pages },
+    gaugeFactory: { _parseConfig: (el) => { parsedXml[el.tagName] = el.innerXml; return el.tagName === 'SystemPage'
+      ? [{ gaugeType: 'Text', configuration: { class: 'wte_g36_endur', right: { content: 'stub' } } }]
+      : [{ tag: el.tagName }]; } }
+  }), true);
+  assert.ok(parsedXml.LeanPage.includes('<Type>Cylinder</Type>') && parsedXml.LeanPage.includes('FFLOW GPH'));
+  assert.ok(parsedXml.SystemPage.includes('L:WT1000_Fuel_GalRemaining') && parsedXml.SystemPage.includes('ALT LOAD %'));
+  assert.equal(typeof g36Pages.systemPage[0].configuration.right.content.getValueAsString, 'function');
+  assert.equal(h.wteG36FormatEndurance(74, 13.5), '5:28', 'Garmin graphic: 74.0 GAL / 13.5 GPH');
+  assert.equal(h.wteG36FormatEndurance(10, 10), '1:00');
+  assert.equal(h.wteG36FormatEndurance(74, 0), '--:--');
+  // Pages already present (e.g. a mod's panel.xml): untouched
+  const g36Full = { enginePage: [{}], leanPage: [1], systemPage: [2] };
+  assert.equal(h.ensureBonanzaG36EisLeanAndSystemPages({ airframeOptions: { gaugeConfig: g36Full }, gaugeFactory: { _parseConfig: () => [{}] } }), false);
+
+  // Fuel flow leaning pointer (Garmin table 7.2.1, pressure altitude)
+  const near = (a, b) => Math.abs(a - b) < 0.01;
+  let r = h.wteG36LeaningTarget(0, 2700, 27, false);
+  assert.ok(r.show && r.mpc && near(r.target, 25.7), 'MPC at sea level');
+  r = h.wteG36LeaningTarget(5000, 2500, 24, false);
+  assert.ok(r.show && !r.mpc && near(r.target, 22.55), 'cruise climb at 5000 ft interpolates');
+  r = h.wteG36LeaningTarget(5000, 2500, 22.0, true);
+  assert.ok(r.show, 'stays shown when leaned to the cruise-climb target');
+  r = h.wteG36LeaningTarget(8000, 2300, 14, true);
+  assert.ok(!r.show, 'hidden in cruise');
+  r = h.wteG36LeaningTarget(20000, 2700, 18, false);
+  assert.ok(r.show && near(r.target, 17.9), 'clamped above 16000 ft');
+  r = h.wteG36LeaningTarget(0, 0, 0, false);
+  assert.ok(!r.show, 'hidden with the engine stopped');
+
+  // Idempotent: a second pass changes nothing
+  assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: gc } }), false);
+  assert.equal(man.gaugeType, h.singleDialType);
+});
+
 test('carenado_ct182t_vspeeds_eis_and_upstream_yielding_guards', () => {
   const h = sandbox.__WTG1000_EIS_HELPER__;
   const mkSet = (name, def, val) => ({ definition: { name, defaultValue: def }, value: val, set(v) { this.value = v; } });
