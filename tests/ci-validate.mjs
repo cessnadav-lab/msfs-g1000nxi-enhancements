@@ -355,6 +355,17 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(fuel.__wteFuelQty, true);
   assert.equal(typeof fuel.__wteDecorate, 'function');
 
+  // MSFS 2020 G36: FFLOW gauge has an empty title (a stock text row above shows the number) -> no second readout
+  const ff2020 = { airframeOptions: { gaugeConfig: { enginePage: [
+    { gaugeType: 'Horizontal', configuration: { id: 'Piston_FFlowGauge', title: '', unit: '', minimum: num(0), maximum: num(30), value1: num(12), style: {} } }
+  ] } } };
+  assert.equal(h.applyBonanzaG36EisFixes(ff2020), true);
+  const ff20 = ff2020.airframeOptions.gaugeConfig.enginePage[0];
+  assert.equal(ff20.configuration.style.valuePos, undefined, 'no title-row readout when the title is empty (MSFS 2020)');
+  assert.equal(ff20.configuration.graduationLength, 3, 'scale still applied');
+  assert.equal(ff20.configuration.endText, '30');
+  assert.equal(typeof ff20.__wteDecorate, 'function', 'leaning pointer still applied');
+
   // Stock panel.xml IDs win over titles
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { id: 'Piston_VoltsGauge', title: 'whatever' } }), 'volts');
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Circular', configuration: { id: 'MANIN_Gauge', title: 'MAN IN' } }), 'man');

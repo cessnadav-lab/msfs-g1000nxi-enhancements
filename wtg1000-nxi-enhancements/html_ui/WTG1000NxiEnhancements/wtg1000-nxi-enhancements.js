@@ -11493,9 +11493,11 @@
         const readR = wteSvg('text', { x: W - 4, y: H - 2, fill: 'white', 'font-size': 22, 'text-anchor': 'end' }, svg);
 
         const colorFor = function (v) {
+            // Clamp like the needle, so an overspeed past the scale end stays red (not white).
+            const cv = Math.max(min, Math.min(max, v));
             for (let i = 0; i < zones.length; i++) {
                 const z = zones[i];
-                if (v >= z.begin && v <= z.end) {
+                if (cv >= z.begin && cv <= z.end) {
                     const c = String(z.color).toLowerCase();
                     return (c === 'red' || c === 'yellow') ? c : 'white';
                 }
@@ -12557,9 +12559,11 @@
         const decimals = q < 1 ? (String(q).split('.')[1] || '').length : 0;
         const readout = wteSvg('text', { x: cx, y: H - 3, fill: 'white', 'font-size': 24, 'text-anchor': 'middle' }, svg);
         const colorFor = function (v) {
+            // Clamp like the needle, so an overspeed past the scale end stays red (not white).
+            const cv = Math.max(min, Math.min(max, v));
             for (let i = 0; i < zones.length; i++) {
                 const z = zones[i];
-                if (v >= z.begin && v <= z.end) {
+                if (cv >= z.begin && cv <= z.end) {
                     const c = String(z.color).toLowerCase();
                     return (c === 'red' || c === 'yellow') ? c : 'white';
                 }
@@ -12727,9 +12731,15 @@
                 cfg.beginText = String(WTE_G36_FFLOW.min);
                 cfg.endText = String(WTE_G36_FFLOW.max);
                 cfg.colorZones = wteConstZones(WTE_G36_FFLOW.zones);
-                cfg.style.valuePos = 1;          // XMLHorizontalGaugeValuePos.End: title left, value right
-                cfg.style.textIncrement = 0.1;
-                cfg.style.valuePrecision = 1;
+                // MSFS 2024: the gauge's own title is "FFLOW GPH", so the readout goes on that row.
+                // MSFS 2020: the gauge has an empty title and the panel has a separate "FFlow GPH" text
+                // row above it, so adding a readout would duplicate it (scale, labels and the leaning
+                // pointer still apply).
+                if (String(cfg.title || '').trim() !== '') {
+                    cfg.style.valuePos = 1;      // XMLHorizontalGaugeValuePos.End: title left, value right
+                    cfg.style.textIncrement = 0.1;
+                    cfg.style.valuePrecision = 1;
+                }
                 g.__wteDecorate = wteDecorateG36FuelFlow;
                 break;
             }
@@ -12957,6 +12967,7 @@
             buildBonanzaG36LeanAndSystemXml: buildBonanzaG36LeanAndSystemXml,
             ensureBonanzaG36EisLeanAndSystemPages: ensureBonanzaG36EisLeanAndSystemPages,
             wteG36FormatEndurance: wteG36FormatEndurance,
+            wteBuildSingleDial: wteBuildSingleDial,
             singleDialType: WTE_SINGLE_DIAL_TYPE,
             isBonanzaG36Patched: function () { return bonanzaG36EisPatched; }
         };

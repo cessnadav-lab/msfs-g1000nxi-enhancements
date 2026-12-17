@@ -460,9 +460,11 @@
         const readR = wteSvg('text', { x: W - 4, y: H - 2, fill: 'white', 'font-size': 22, 'text-anchor': 'end' }, svg);
 
         const colorFor = function (v) {
+            // Clamp like the needle, so an overspeed past the scale end stays red (not white).
+            const cv = Math.max(min, Math.min(max, v));
             for (let i = 0; i < zones.length; i++) {
                 const z = zones[i];
-                if (v >= z.begin && v <= z.end) {
+                if (cv >= z.begin && cv <= z.end) {
                     const c = String(z.color).toLowerCase();
                     return (c === 'red' || c === 'yellow') ? c : 'white';
                 }
