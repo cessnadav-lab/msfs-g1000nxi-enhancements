@@ -12449,8 +12449,47 @@
     // Stock G36 (MSFS 2024) panel.xml Engine-page gauge IDs.
     const WTE_G36_GAUGE_IDS = {
         MANIN_Gauge: 'man', Piston_RPMGauge: 'rpm', Piston_FFlowGauge: 'fflow', Piston_ChtGauge: 'cht',
-        Piston_OilPressGauge: 'oilp', Piston_VoltsGauge: 'volts', Piston_FuelGauge: 'fuel'
+        Piston_OilPressGauge: 'oilp', Piston_VoltsGauge: 'volts', Piston_FuelGauge: 'fuel',
+        Piston_AltLoad: 'altload'
     };
+
+    // Display smoothing (time constants, seconds) for the electrical bars. The sim's electrical
+    // solver switches a bus between sources instantly (alternator cut-in/out, ALT switch), so the
+    // pointers jumped. The Garmin EIS filters its readouts; ease each pointer toward the true value
+    // with a first-order lag on real elapsed time (~95 % of a step in 3 tau). Display-only: the
+    // simvars and alerts are unchanged.
+    const WTE_G36_SMOOTH_TAU = { altload: 0.8, volts: 0.5 };
+
+    /** Wraps a gauge value logic (getValueAsNumber) in a first-order lag with time constant tau. */
+    function wteSmoothedLogic(inner, tau) {
+        if (!inner || typeof inner.getValueAsNumber !== 'function' || inner.__wteSmoothed) return inner;
+        var y = NaN, t = 0;
+        var out = {
+            __wteSmoothed: true,
+            getValueAsNumber: function () {
+                var x = Number(inner.getValueAsNumber());
+                var now = Date.now();
+                if (!isFinite(x)) return x;
+                if (!isFinite(y)) { y = x; t = now; return y; }
+                var dt = (now - t) / 1000;
+                t = now;
+                if (!(dt > 0)) return y;
+                if (dt > 2) { y = x; return y; }          // paused / long gap: snap, don't crawl
+                y += (x - y) * (1 - Math.exp(-dt / tau));
+                if (Math.abs(x - y) < 0.01) y = x;
+                return y;
+            },
+            getValueAsString: function () { return String(out.getValueAsNumber()); }
+        };
+        return out;
+    }
+
+    function wteSmoothG36Values(cfg, tau) {
+        if (!cfg || !(tau > 0)) return;
+        if (cfg.value1) cfg.value1 = wteSmoothedLogic(cfg.value1, tau);
+        if (cfg.value2) cfg.value2 = wteSmoothedLogic(cfg.value2, tau);
+        if (cfg.value) cfg.value = wteSmoothedLogic(cfg.value, tau);
+    }
 
     /** Classifies a stock G36 gauge spec: by stock ID, else by title/unit text (and gauge type). */
     function wteG36GaugeRole(g) {
@@ -12466,6 +12505,7 @@
         if (/\bCHT\b/.test(text)) return 'cht';
         if (/OIL PRES/.test(text)) return 'oilp';
         if (/BUS VOLT|\bVOLTS\b/.test(text)) return 'volts';
+        if (/ALT LOAD/.test(text)) return 'altload';
         if (/FUEL QTY|FUEL QUANTITY/.test(text)) return 'fuel';
         return null;
     }
@@ -12758,6 +12798,11 @@
                 cfg.minimum = wteConstLogic(WTE_G36_VOLTS.min);
                 cfg.maximum = wteConstLogic(WTE_G36_VOLTS.max);
                 cfg.colorZones = wteConstZones(WTE_G36_VOLTS.zones);
+                wteSmoothG36Values(cfg, WTE_G36_SMOOTH_TAU.volts);
+                break;
+            }
+            case 'altload': {
+                wteSmoothG36Values(cfg, WTE_G36_SMOOTH_TAU.altload);
                 break;
             }
             case 'fuel': {

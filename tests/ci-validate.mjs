@@ -343,8 +343,25 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(cht.configuration.graduationLength, undefined);
   assert.equal(cht.configuration.cursorText1, '2');
   assert.equal(oilp.configuration.title, 'OIL PRES');
-  assert.equal(alt.__wteG36Done, undefined, 'ALT LOAD untouched');
-  assert.equal(alt.configuration.colorZones.length, 1);
+  // ALT LOAD / BUS VOLTS: values wrapped in a display lag (pointers eased, zones untouched)
+  assert.equal(alt.configuration.colorZones.length, 1, 'ALT LOAD zones untouched');
+  assert.equal(alt.configuration.value1.__wteSmoothed, true, 'ALT LOAD 1 smoothed');
+  assert.equal(alt.configuration.value2.__wteSmoothed, true, 'ALT LOAD 2 smoothed');
+  assert.equal(volts.configuration.value1.__wteSmoothed, true, 'BUS VOLTS 1 smoothed');
+  assert.equal(alt.configuration.value1.getValueAsNumber(), 20, 'first reading exact');
+  {
+    let x = 20;
+    const inner = { getValueAsNumber: () => x, getValueAsString: () => String(x) };
+    const tmp = { gaugeType: 'DoubleHorizontal', configuration: { id: 'Piston_AltLoad', title: 'ALT LOAD', unit: '', value1: inner, value2: inner, style: {} } };
+    h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: { enginePage: [tmp] } } });
+    const v = tmp.configuration.value1;
+    assert.equal(v.getValueAsNumber(), 20);
+    x = 80;                                   // instant step (alternator cut-in)
+    const after = v.getValueAsNumber();
+    assert.ok(after >= 20 && after < 80, 'step is eased, not instant (got ' + after + ')');
+    assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: { enginePage: [tmp] } } }) !== undefined, true);
+    assert.equal(tmp.configuration.value1, v, 'not double-wrapped');
+  }
   const vz = volts.configuration.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber());
   assert.equal(vz.join(','), 'yellow:10-24,green:24-30,yellow:30-33', 'Garmin bus volts bands');
   assert.equal(volts.configuration.maximum.getValueAsNumber(), 33);
