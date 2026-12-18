@@ -3,12 +3,12 @@
         {
             "path": "html_ui/Plugins/wtg1000-nxi-enhancements.xml",
             "size": 445,
-            "date": 134411611733700000
+            "date": 134420823547720000
         },
         {
             "path": "html_ui/WTG1000NxiEnhancements/wtg1000-nxi-enhancements.js",
-            "size": 709620,
-            "date": 134420044196420000
+            "size": 710050,
+            "date": 134420823880580000
         }
     ]
 }
