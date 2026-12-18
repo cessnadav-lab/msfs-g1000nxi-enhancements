@@ -535,11 +535,16 @@
             + '<Text id="wte_g36_endur"><Left>ENDUR</Left><Right><Constant>--:--</Constant></Right></Text>'
             + row('RANGE NM', '<If><Condition>' + rangeValid + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
             + header('ELECTRICAL')
-            // ALT LOAD in percent: alternator 1 is rated 100 A, alternator 2 (standby) 20 A.
+            // ALT LOAD in percent of rating. Current G36 (Textron S&D, June 2022): two 100 A
+            // alternators, so amps = percent. Read each alternator's own output (v2 electrical:
+            // ELECTRICAL GENERATOR AMPS, index 1/2); the bus-amps simvars include current fed
+            // across the bus tie, so "ALT 2" rose when ALT 2 was switched off.
             + '<Text><Left>1</Left><Center>ALT LOAD %</Center><Right>2</Right></Text>'
-            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL GENALT BUS AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Multiply><Simvar name="ELECTRICAL GENALT BUS AMPS:2" unit="amps"/><Constant>5</Constant></Multiply>') + '</Right></Text>'
+            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL GENERATOR AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Simvar name="ELECTRICAL GENERATOR AMPS:2" unit="amps"/>') + '</Right></Text>'
+            // BUS VOLTS: the left (2) and right (3) bus voltages. ELECTRICAL BATTERY VOLTAGE is
+            // the battery's internal voltage (it stays ~24.5 V with the alternators at 28 V).
             + '<Text><Left>1</Left><Center>BUS VOLTS</Center><Right>2</Right></Text>'
-            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL MAIN BUS VOLTAGE:1" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL MAIN BUS VOLTAGE:2" unit="volts"/>') + '</Right></Text>'
+            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL BUS VOLTAGE:2" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL BUS VOLTAGE:3" unit="volts"/>') + '</Right></Text>'
             + '</SystemPage>';
         return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';
     }
