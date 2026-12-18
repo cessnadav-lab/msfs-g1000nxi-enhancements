@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WTG1000 EIS harness</title>
+<style>
+  body { background: #111; color: #ccc; font-family: Roboto, Arial, sans-serif; margin: 0; display: flex; }
+  #side { width: 340px; padding: 10px 14px; background: #1b1b1b; height: 100vh; overflow: auto; box-sizing: border-box; font-size: 12px; }
+  #side h2 { font-size: 14px; margin: 4px 0 8px; color: #fff; }
+  #side h3 { font-size: 12px; margin: 12px 0 4px; color: #8cf; text-transform: uppercase; letter-spacing: .05em; }
+  #side label { display: grid; grid-template-columns: 118px 1fr 48px; align-items: center; gap: 6px; margin: 3px 0; }
+  #side output { text-align: right; color: #fff; font-variant-numeric: tabular-nums; }
+  #side select, #side button { width: 100%; margin: 4px 0; }
+  #notes { color: #888; margin-top: 8px; }
+  #errbox { background: #400; color: #fbb; padding: 6px 10px; margin-top: 10px; }
+  #errbox ul { margin: 4px 0; padding-left: 16px; }
+  main { display: flex; gap: 24px; padding: 14px; align-items: flex-start; }
+  .page h4 { margin: 0 0 4px; font-size: 11px; color: #888; text-transform: uppercase; }
+  /* EIS column, sized like the G1000 MFD EIS strip */
+  .eis { width: 148px; background: #000; padding-bottom: 6px; font-size: 11px; color: white; }
+  .eis .single_horiz_container, .eis .double_horiz_container { position: relative; width: 100%; }
+  .eis .double_horiz_container { padding-top: 1px; }
+  .eis .single_horiz_container .gauge_pointer { position: absolute; top: -1px; left: -4px; width: 30px; height: 30px; }
+  .eis .double_horiz_container .gauge_pointer_top { position: absolute; top: 0; left: -4px; width: 30px; height: 30px; }
+  .eis .double_horiz_container .gauge_pointer_bottom { position: absolute; top: 2px; left: -4px; width: 30px; height: 30px; }
+  .eis .gauge_pointer_text { font-size: 11px; fill: black; }
+  .eis svg { overflow: visible; display: block; }
+  .eis .harness_placeholder { border: 1px dashed #555; color: #999; padding: 6px; margin: 4px; font-size: 10px; }
+  .eis .harness_text_row { display: grid; grid-template-columns: auto 1fr auto; padding: 1px 6px; font-size: 11.5px; white-space: nowrap; }
+  .eis .harness_text_row .center { text-align: center; padding: 0 4px; }
+  .eis .harness_text_row .right { text-align: right; }
+</style>
+</head>
+<body>
+  <div id="side">
+    <h2>WTG1000 EIS harness</h2>
+    <select id="aircraft">
+      <option value="g36">Beechcraft Bonanza G36</option>
+      <option value="baron">Beechcraft Baron G58</option>
+    </select>
+    <label style="grid-template-columns: auto 1fr"><input type="checkbox" id="split"><span>Split engine 2 RPM (Baron prop sync)</span></label>
+    <button id="rerender">Re-render (re-run the plugin's apply)</button>
+    <div id="sliders"></div>
+    <div id="notes"></div>
+    <div id="errbox" hidden><b>Errors</b><ul id="errors"></ul></div>
+  </div>
+  <main>
+    <div class="page"><h4>Engine</h4><div class="eis" id="engine"></div></div>
+    <div class="page"><h4>Lean</h4><div class="eis" id="lean"></div></div>
+    <div class="page"><h4>System</h4><div class="eis" id="system"></div></div>
+  </main>
+  <script src="/dev/wt-shim.js"></script>
+  <script src="/dev-bundle.js"></script>
+  <script src="/dev/fixtures.js"></script>
+  <script src="/dev/harness.js"></script>
+</body>
+</html>
