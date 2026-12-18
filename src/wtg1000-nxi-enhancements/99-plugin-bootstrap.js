@@ -63,6 +63,7 @@
                 ensureBonanzaG36EisLeanAndSystemPages();
                 applyBonanzaG36EisFixes();
                 installTawsDontSinkTakeoffOnly();
+                try { installG36G58DisplayPower(); } catch (e) {}
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {
