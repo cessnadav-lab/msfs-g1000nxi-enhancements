@@ -1,6 +1,6 @@
 /**
  * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
- * Version: 2.2.11 (Build 831)
+ * Version: 2.2.12 (Build 832)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
  * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
@@ -22,7 +22,7 @@
         return;
     }
     const shouldInstallG1000Enhancements = true;
-    window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 831;
+    window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 832;
 
     // =========================================================================
     // 1. WTG1000 NXi Missed-Approach Procedure Load Fix (PFD & MFD)
@@ -11760,6 +11760,266 @@
                 }
             }
         } catch (e) {}
+
+        // N1/N3/N4: Fix stock NavProcessor & NavIndicatorController stale out-of-range LOC/VOR CDI & GS display
+        //   - N1: switchCdiSrc / initCdi skipped publishToFrom(VorToFrom.OFF=0) because `if (src.toFrom)` is falsy for 0,
+        //         leaving stale TO(1) + deviation=0 (false centered green LOC needle!) when switching GPS -> out-of-range NAV1.
+        //   - N3: onLocalizerCourse never published `{ isValid: false }` when hasLocalizer dropped to false.
+        //   - N4: onGlideslopeDeviation skipped publishing `{ isValid: false }` when glideslopeAngle dropped to 0, leaving a
+        //         frozen green glideslope diamond instead of NO GS when out of range.
+        try {
+            if (sdk.NavProcessor && sdk.NavProcessor.prototype && !sdk.NavProcessor.prototype.__wtg1000NavSignalValidPatched) {
+                const npProto = sdk.NavProcessor.prototype;
+                npProto.__wtg1000NavSignalValidPatched = true;
+
+                const publishAccurateNavState = function (proc) {
+                    try {
+                        if (!proc || !proc.navSources || !proc.publisher) return;
+                        const src = proc.navSources[proc.cdiSourceIdx];
+                        if (!src || !src.srcId || src.srcId.type !== sdk.NavSourceType.Nav) return;
+                        const idx = src.srcId.index;
+                        if (idx !== 1 && idx !== 2) return;
+                        let sig = typeof src._signal === 'number' ? src._signal : 0;
+                        let hasNav = !!src._valid;
+                        let liveToFrom = (src.toFrom !== null && src.toFrom !== undefined) ? Number(src.toFrom) : 0;
+                        let hasLoc = !!src.hasLocalizer;
+                        let hasGs = !!src.hasGlideslope;
+                        if (typeof SimVar !== 'undefined' && typeof SimVar.GetSimVarValue === 'function') {
+                            const svSig = Number(SimVar.GetSimVarValue('NAV SIGNAL:' + idx, sdk.SimVarValueType.Number));
+                            if (isFinite(svSig)) sig = svSig;
+                            hasNav = !!SimVar.GetSimVarValue('NAV HAS NAV:' + idx, sdk.SimVarValueType.Bool);
+                            const svTf = Number(SimVar.GetSimVarValue('NAV TOFROM:' + idx, 'Enum'));
+                            if (isFinite(svTf)) liveToFrom = svTf;
+                            hasLoc = !!SimVar.GetSimVarValue('NAV HAS LOCALIZER:' + idx, sdk.SimVarValueType.Bool);
+                            hasGs = !!SimVar.GetSimVarValue('NAV HAS GLIDE SLOPE:' + idx, sdk.SimVarValueType.Bool);
+                        }
+                        const effectiveToFrom = (sig > 0 && hasNav && liveToFrom > 0) ? liveToFrom : 0;
+                        if (typeof proc.publisher.publishToFrom === 'function') {
+                            proc.publisher.publishToFrom(effectiveToFrom, src.srcId);
+                        }
+                        if (src.obs === 0 && typeof proc.publisher.publishObsHeading === 'function') {
+                            proc.publisher.publishObsHeading(0, src.srcId);
+                        }
+                        if ((!hasLoc || sig <= 0 || !hasNav) && typeof proc.publisher.publishLocalizer === 'function') {
+                            proc.publisher.publishLocalizer({ isValid: false, course: -1, source: src.srcId }, src.srcId);
+                        }
+                        if ((!hasGs || sig <= 0 || !hasNav) && typeof proc.publisher.publishGlideslope === 'function') {
+                            proc.publisher.publishGlideslope({ isValid: false, deviation: 0, gsAngle: 0, source: src.srcId }, src.srcId);
+                        }
+                    } catch (e) {}
+                };
+
+                const origSwitchCdi = npProto.switchCdiSrc;
+                if (typeof origSwitchCdi === 'function') {
+                    npProto.switchCdiSrc = function (index) {
+                        const res = origSwitchCdi.call(this, index);
+                        publishAccurateNavState(this);
+                        return res;
+                    };
+                }
+                const origInitCdi = npProto.initCdi;
+                if (typeof origInitCdi === 'function') {
+                    npProto.initCdi = function (retryIfFailed) {
+                        const res = origInitCdi.call(this, retryIfFailed);
+                        publishAccurateNavState(this);
+                        return res;
+                    };
+                }
+                const origOnLocCrs = npProto.onLocalizerCourse;
+                if (typeof origOnLocCrs === 'function') {
+                    npProto.onLocalizerCourse = function (course, source) {
+                        const res = origOnLocCrs.call(this, course, source);
+                        if (this.navSources && this.publisher && typeof this.publisher.publishLocalizer === 'function') {
+                            for (let i = 0; i < this.navSources.length; i++) {
+                                const ns = this.navSources[i];
+                                if (ns && ns.srcId == source && !ns.hasLocalizer) {
+                                    this.publisher.publishLocalizer({ isValid: false, course: -1, source: source }, source);
+                                }
+                            }
+                        }
+                        return res;
+                    };
+                }
+                const origOnGsDev = npProto.onGlideslopeDeviation;
+                if (typeof origOnGsDev === 'function') {
+                    npProto.onGlideslopeDeviation = function (deviation, source) {
+                        const res = origOnGsDev.call(this, deviation, source);
+                        if (this.navSources && this.publisher && typeof this.publisher.publishGlideslope === 'function') {
+                            for (let i = 0; i < this.navSources.length; i++) {
+                                const ns = this.navSources[i];
+                                if (ns && ns.srcId == source && !ns.hasGlideslope) {
+                                    this.publisher.publishGlideslope({ isValid: false, deviation: 0, gsAngle: 0, source: source }, source);
+                                }
+                            }
+                        }
+                        return res;
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // Defense-in-depth on PFD/MFD-Rev NavIndicatorController: never display a centered NAV1/NAV2 CDI or GS when out of range
+        // Also covers Carenado/3rd-party G1000 where backplane.init() binds NavProcessor callbacks before plugins load.
+        try {
+            if (garmin && garmin.NavIndicatorController && garmin.NavIndicatorController.prototype
+                && !garmin.NavIndicatorController.prototype.__wtg1000NavSignalGuardPatched) {
+                const nicProto = garmin.NavIndicatorController.prototype;
+                nicProto.__wtg1000NavSignalGuardPatched = true;
+
+                const sanitizeActiveNavState = function (nic) {
+                    try {
+                        if (!nic || !Array.isArray(nic.navStates)) return false;
+                        const st = nic.navStates[nic.activeSourceIndex];
+                        if (!st || !st.source || st.source.type !== sdk.NavSourceType.Nav) return false;
+                        const idx = st.source.index;
+                        if (idx !== 1 && idx !== 2) return false;
+                        if (typeof SimVar === 'undefined' || typeof SimVar.GetSimVarValue !== 'function') return false;
+                        const sig = Number(SimVar.GetSimVarValue('NAV SIGNAL:' + idx, sdk.SimVarValueType.Number)) || 0;
+                        const hasNav = !!SimVar.GetSimVarValue('NAV HAS NAV:' + idx, sdk.SimVarValueType.Bool);
+                        const hasLoc = !!SimVar.GetSimVarValue('NAV HAS LOCALIZER:' + idx, sdk.SimVarValueType.Bool);
+                        const hasGs = !!SimVar.GetSimVarValue('NAV HAS GLIDE SLOPE:' + idx, sdk.SimVarValueType.Bool);
+                        const liveToFrom = Number(SimVar.GetSimVarValue('NAV TOFROM:' + idx, 'Enum')) || 0;
+                        let changed = false;
+                        if (sig <= 0 || !hasNav || liveToFrom === 0) {
+                            if (st.toFrom !== 0) { st.toFrom = 0; changed = true; }
+                            if (st.hasLocalizer) { st.hasLocalizer = false; changed = true; }
+                            if (st.hasGlideslope) { st.hasGlideslope = false; changed = true; }
+                        } else {
+                            if (st.toFrom !== liveToFrom) { st.toFrom = liveToFrom; changed = true; }
+                            if (st.hasLocalizer !== hasLoc) { st.hasLocalizer = hasLoc; changed = true; }
+                            if (st.hasGlideslope !== hasGs) {
+                                st.hasGlideslope = hasGs;
+                                changed = true;
+                                if (hasGs) {
+                                    const gsErr = Number(SimVar.GetSimVarValue('NAV GLIDE SLOPE ERROR:' + idx, 'degrees'));
+                                    if (isFinite(gsErr)) {
+                                        st.gsDeviation = gsErr;
+                                    }
+                                }
+                            }
+                        }
+                        if (!changed && nic.vdi && nic.vdi.noStr && typeof nic.vdi.noStr.get === 'function' && st.isLocalizer) {
+                            const showingNoGs = nic.vdi.noStr.get() === 'NO';
+                            if (showingNoGs === Boolean(st.hasGlideslope)) {
+                                changed = true;
+                            }
+                        }
+                        return changed;
+                    } catch (e) {
+                        return false;
+                    }
+                };
+
+                const attachLiveNavSignalWatcher = function (nic) {
+                    try {
+                        if (!nic || nic.__wtg1000NavSignalWatched) return;
+                        nic.__wtg1000NavSignalWatched = true;
+                        const onLiveNavSignalChange = function () {
+                            if (nic.__wtg1000NavSignalRefreshing) return;
+                            const changed = sanitizeActiveNavState(nic);
+                            if (changed) {
+                                nic.__wtg1000NavSignalRefreshing = true;
+                                try {
+                                    if (typeof nic.updateComponentsDisplay === 'function') {
+                                        nic.updateComponentsDisplay();
+                                    } else if (typeof nic.updateComponentsData === 'function') {
+                                        nic.updateComponentsData();
+                                    }
+                                    if (typeof nic.updateVNavDisplayMode === 'function') {
+                                        nic.updateVNavDisplayMode();
+                                    } else if (nic.vdi && typeof nic.vdi.updateSourceSensitivity === 'function') {
+                                        nic.vdi.updateSourceSensitivity();
+                                    }
+                                    if (nic.vdi && typeof nic.vdi.updateDeviation === 'function') {
+                                        nic.vdi.updateDeviation();
+                                    }
+                                } catch (e) {}
+                                nic.__wtg1000NavSignalRefreshing = false;
+                            }
+                        };
+                        if (nic.bus && typeof nic.bus.getSubscriber === 'function') {
+                            const sub = nic.bus.getSubscriber();
+                            [
+                                'nav_signal_1', 'nav_signal_2',
+                                'nav_has_nav_1', 'nav_has_nav_2',
+                                'nav_to_from_1', 'nav_to_from_2',
+                                'nav_localizer_1', 'nav_localizer_2',
+                                'nav_glideslope_1', 'nav_glideslope_2'
+                            ].forEach(function (topic) {
+                                try { sub.on(topic).handle(onLiveNavSignalChange); } catch (e) {}
+                            });
+                        }
+                        if (typeof setInterval === 'function') {
+                            const tid = setInterval(onLiveNavSignalChange, 500);
+                            if (tid && typeof tid.unref === 'function') {
+                                tid.unref();
+                            }
+                        }
+                    } catch (e) {}
+                };
+
+                const refreshVdiAfterNavStateChange = function (nic) {
+                    if (!nic || nic.__wtg1000NavSignalRefreshing) return;
+                    nic.__wtg1000NavSignalRefreshing = true;
+                    try {
+                        if (typeof nic.updateVNavDisplayMode === 'function') {
+                            nic.updateVNavDisplayMode();
+                        } else if (nic.vdi && typeof nic.vdi.updateSourceSensitivity === 'function') {
+                            nic.vdi.updateSourceSensitivity();
+                        }
+                        if (nic.vdi && typeof nic.vdi.updateDeviation === 'function') {
+                            nic.vdi.updateDeviation();
+                        }
+                    } catch (e) {}
+                    nic.__wtg1000NavSignalRefreshing = false;
+                };
+
+                const origUpdateCdi = nicProto.updateSensitivity;
+                if (typeof origUpdateCdi === 'function') {
+                    nicProto.updateSensitivity = function (updatedSource) {
+                        attachLiveNavSignalWatcher(this);
+                        const changed = sanitizeActiveNavState(this);
+                        const res = origUpdateCdi.call(this, updatedSource);
+                        if (changed) {
+                            refreshVdiAfterNavStateChange(this);
+                        }
+                        return res;
+                    };
+                }
+                const origUpdateDisplay = nicProto.updateComponentsDisplay;
+                if (typeof origUpdateDisplay === 'function') {
+                    nicProto.updateComponentsDisplay = function (updatedSource) {
+                        attachLiveNavSignalWatcher(this);
+                        const changed = sanitizeActiveNavState(this);
+                        const res = origUpdateDisplay.call(this, updatedSource);
+                        if (changed) {
+                            refreshVdiAfterNavStateChange(this);
+                        }
+                        return res;
+                    };
+                }
+                const origUpdateData = nicProto.updateComponentsData;
+                if (typeof origUpdateData === 'function') {
+                    nicProto.updateComponentsData = function (updatedSource) {
+                        attachLiveNavSignalWatcher(this);
+                        const changed = sanitizeActiveNavState(this);
+                        const res = origUpdateData.call(this, updatedSource);
+                        if (changed) {
+                            refreshVdiAfterNavStateChange(this);
+                        }
+                        return res;
+                    };
+                }
+                const origUpdateVnav = nicProto.updateVNavDisplayMode;
+                if (typeof origUpdateVnav === 'function') {
+                    nicProto.updateVNavDisplayMode = function () {
+                        attachLiveNavSignalWatcher(this);
+                        sanitizeActiveNavState(this);
+                        return origUpdateVnav.call(this);
+                    };
+                }
+            }
+        } catch (e) {}
     }
 
     // =========================================================================
@@ -14577,9 +14837,45 @@
         document.head.appendChild(st);
     }
 
+    // Fix stock NavComPublisher.publishSignalStrength dropping radio index (NAV2 signal un-hiding stale NAV1 ident
+    // when NAV1 is out of range, and deselected NAV radio never hiding stale ident on signal loss).
+    function syncNavRadioIdentVisibility() {
+        try {
+            if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+            if (typeof SimVar === 'undefined' || typeof SimVar.GetSimVarValue !== 'function') return;
+            const leftBox = document.querySelector('#NavComBox #Left');
+            if (!leftBox || typeof leftBox.querySelectorAll !== 'function') return;
+            const navRows = leftBox.querySelectorAll('.navcom-frequencyelement-container');
+            if (!navRows || navRows.length === 0) return;
+            for (let i = 0; i < Math.min(2, navRows.length); i++) {
+                const row = navRows[i];
+                const identEl = row && typeof row.querySelector === 'function' ? row.querySelector('.navcom-ident') : null;
+                if (!identEl || !identEl.style) continue;
+                const idx = i + 1;
+                const sig = Number(SimVar.GetSimVarValue('NAV SIGNAL:' + idx, 'Number') || 0);
+                const hasNav = Number(SimVar.GetSimVarValue('NAV HAS NAV:' + idx, 'Bool') || 0) > 0;
+                const identStr = String(SimVar.GetSimVarValue('NAV IDENT:' + idx, 'string') || '').trim();
+                const rowFailed = Boolean(row.classList && row.classList.contains('failed-instr'));
+                if (!rowFailed && sig > 0 && hasNav && identStr) {
+                    if (identEl.textContent !== identStr) {
+                        identEl.textContent = identStr;
+                    }
+                    if (identEl.style.display === 'none') {
+                        identEl.style.display = '';
+                    }
+                } else {
+                    if (identEl.style.display !== 'none') {
+                        identEl.style.display = 'none';
+                    }
+                }
+            }
+        } catch (e) {}
+    }
+
     function syncNavComGreenDisplay() {
         try {
             ensureNavComEnhancementStyles();
+            syncNavRadioIdentVisibility();
             if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
             const navComBox = document.querySelector('#NavComBox');
             const rightBox = document.querySelector('#NavComBox #Right');
@@ -14720,7 +15016,8 @@
         try {
             window.__WTG1000_COM_HELPER__ = {
                 formatComFacilityLabel: formatComFacilityLabel,
-                syncNavComGreenDisplay: syncNavComGreenDisplay
+                syncNavComGreenDisplay: syncNavComGreenDisplay,
+                syncNavRadioIdentVisibility: syncNavRadioIdentVisibility
             };
         } catch (e) {}
         try {
@@ -14731,7 +15028,9 @@
                     if (typeof setTimeout === 'function') setTimeout(syncNavComGreenDisplay, 60);
                     else syncNavComGreenDisplay();
                 };
-                ['com_transmit_1', 'com_transmit_2', 'com_active_frequency_1', 'com_active_frequency_2'].forEach(function (t) {
+                ['com_transmit_1', 'com_transmit_2', 'com_active_frequency_1', 'com_active_frequency_2',
+                 'nav_signal_1', 'nav_signal_2', 'nav_has_nav_1', 'nav_has_nav_2', 'nav_ident_1', 'nav_ident_2',
+                 'set_signal_strength', 'set_ident'].forEach(function (t) {
                     try { sub.on(t).handle(trig); } catch (e) {}
                 });
             }
@@ -16902,8 +17201,8 @@
                 installIlsNavToNavFix(binder);
                 installAvionicsFailureSystem(binder);
                 installNavComEnhancements(binder);
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 831);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 831);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 832);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 832);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

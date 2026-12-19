@@ -117,9 +117,45 @@
         document.head.appendChild(st);
     }
 
+    // Fix stock NavComPublisher.publishSignalStrength dropping radio index (NAV2 signal un-hiding stale NAV1 ident
+    // when NAV1 is out of range, and deselected NAV radio never hiding stale ident on signal loss).
+    function syncNavRadioIdentVisibility() {
+        try {
+            if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+            if (typeof SimVar === 'undefined' || typeof SimVar.GetSimVarValue !== 'function') return;
+            const leftBox = document.querySelector('#NavComBox #Left');
+            if (!leftBox || typeof leftBox.querySelectorAll !== 'function') return;
+            const navRows = leftBox.querySelectorAll('.navcom-frequencyelement-container');
+            if (!navRows || navRows.length === 0) return;
+            for (let i = 0; i < Math.min(2, navRows.length); i++) {
+                const row = navRows[i];
+                const identEl = row && typeof row.querySelector === 'function' ? row.querySelector('.navcom-ident') : null;
+                if (!identEl || !identEl.style) continue;
+                const idx = i + 1;
+                const sig = Number(SimVar.GetSimVarValue('NAV SIGNAL:' + idx, 'Number') || 0);
+                const hasNav = Number(SimVar.GetSimVarValue('NAV HAS NAV:' + idx, 'Bool') || 0) > 0;
+                const identStr = String(SimVar.GetSimVarValue('NAV IDENT:' + idx, 'string') || '').trim();
+                const rowFailed = Boolean(row.classList && row.classList.contains('failed-instr'));
+                if (!rowFailed && sig > 0 && hasNav && identStr) {
+                    if (identEl.textContent !== identStr) {
+                        identEl.textContent = identStr;
+                    }
+                    if (identEl.style.display === 'none') {
+                        identEl.style.display = '';
+                    }
+                } else {
+                    if (identEl.style.display !== 'none') {
+                        identEl.style.display = 'none';
+                    }
+                }
+            }
+        } catch (e) {}
+    }
+
     function syncNavComGreenDisplay() {
         try {
             ensureNavComEnhancementStyles();
+            syncNavRadioIdentVisibility();
             if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
             const navComBox = document.querySelector('#NavComBox');
             const rightBox = document.querySelector('#NavComBox #Right');
@@ -260,7 +296,8 @@
         try {
             window.__WTG1000_COM_HELPER__ = {
                 formatComFacilityLabel: formatComFacilityLabel,
-                syncNavComGreenDisplay: syncNavComGreenDisplay
+                syncNavComGreenDisplay: syncNavComGreenDisplay,
+                syncNavRadioIdentVisibility: syncNavRadioIdentVisibility
             };
         } catch (e) {}
         try {
@@ -271,7 +308,9 @@
                     if (typeof setTimeout === 'function') setTimeout(syncNavComGreenDisplay, 60);
                     else syncNavComGreenDisplay();
                 };
-                ['com_transmit_1', 'com_transmit_2', 'com_active_frequency_1', 'com_active_frequency_2'].forEach(function (t) {
+                ['com_transmit_1', 'com_transmit_2', 'com_active_frequency_1', 'com_active_frequency_2',
+                 'nav_signal_1', 'nav_signal_2', 'nav_has_nav_1', 'nav_has_nav_2', 'nav_ident_1', 'nav_ident_2',
+                 'set_signal_strength', 'set_ident'].forEach(function (t) {
                     try { sub.on(t).handle(trig); } catch (e) {}
                 });
             }

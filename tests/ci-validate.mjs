@@ -98,6 +98,69 @@ class MockSoftKeyMenu {
   getItem(idx) { return this.items.get(idx); }
 }
 
+class MockNavProcessor {
+  constructor(publisher) {
+    this.publisher = publisher;
+    this.cdiSourceIdx = 0;
+    this.navSources = [
+      { srcId: { type: 0, index: 1 }, _signal: 0, _valid: false, toFrom: 0, obs: 0, hasLocalizer: false, hasGlideslope: false, glideslopeAngle: 0 },
+      { srcId: { type: 0, index: 2 }, _signal: 256, _valid: true, toFrom: 1, obs: 180, hasLocalizer: false, hasGlideslope: false, glideslopeAngle: 0 },
+      { srcId: { type: 1, index: 1 }, _signal: 256, _valid: true, toFrom: 1, obs: 0, hasLocalizer: false, hasGlideslope: false, glideslopeAngle: 0 }
+    ];
+  }
+  switchCdiSrc(idx) {
+    this.cdiSourceIdx = idx;
+    const src = this.navSources[idx];
+    // Reproduces stock msfssdk bugs: skips toFrom=0 and obs=0 as falsy!
+    if (src.obs) this.publisher.publishObsHeading(src.obs, src.srcId);
+    if (src.toFrom) this.publisher.publishToFrom(src.toFrom, src.srcId);
+  }
+  initCdi() {}
+  onLocalizerCourse(course, source) {
+    for (const ns of this.navSources) {
+      if (ns.srcId == source && ns.hasLocalizer && course !== null) {
+        this.publisher.publishLocalizer({ isValid: true, course, source }, source);
+      }
+    }
+  }
+  onGlideslopeDeviation(dev, source) {
+    for (const ns of this.navSources) {
+      if (ns.srcId == source && dev !== null && ns.glideslopeAngle) {
+        this.publisher.publishGlideslope({ isValid: ns.hasGlideslope, deviation: dev, gsAngle: ns.glideslopeAngle, source }, source);
+      }
+    }
+  }
+}
+
+class MockNavIndicatorController {
+  constructor(bus) {
+    this.bus = bus;
+    this.activeSourceIndex = 0;
+    this.navStates = [
+      { source: { type: 0, index: 1 }, isLocalizer: true, toFrom: 1, hasLocalizer: true, hasGlideslope: true, deviation: 0, gsDeviation: null },
+      { source: { type: 0, index: 2 }, isLocalizer: false, toFrom: 0, hasLocalizer: false, hasGlideslope: false, deviation: 0, gsDeviation: null },
+      { source: { type: 1, index: 1 }, isLocalizer: false, toFrom: 1, hasLocalizer: false, hasGlideslope: false, deviation: 0, gsDeviation: null }
+    ];
+    let noStrVal = '';
+    this.vdiUpdates = 0;
+    this.vdiDevUpdates = 0;
+    this.displayUpdates = 0;
+    this.vdi = {
+      noStr: { get: () => noStrVal, set: (v) => { noStrVal = v; } },
+      updateSourceSensitivity: () => {
+        this.vdiUpdates++;
+        const st = this.navStates[this.activeSourceIndex];
+        noStrVal = (st && st.source.type === 0 && st.isLocalizer && !st.hasGlideslope) ? 'NO' : '';
+      },
+      updateDeviation: () => { this.vdiDevUpdates++; }
+    };
+  }
+  updateSensitivity() {}
+  updateComponentsDisplay() { this.displayUpdates++; this.updateComponentsData(); }
+  updateComponentsData() {}
+  updateVNavDisplayMode() { this.vdi.updateSourceSensitivity(); }
+}
+
 let registeredPluginClass = null;
 const sandbox = {
   console,
@@ -157,6 +220,8 @@ const sandbox = {
     AvionicsPlugin: class { constructor(binder) { this.binder = binder; } },
     registerPlugin: (cls) => { registeredPluginClass = cls; },
     AltitudeSelectManager: MockAltitudeSelectManager,
+    NavProcessor: MockNavProcessor,
+    NavSourceType: { Nav: 0, Gps: 1, Adf: 2 },
     SimVarValueType: { Feet: 'feet', Number: 'number', MHz: 'MHz', Bool: 'bool' },
     MathUtils: { clamp: (v, a, b) => Math.max(a, Math.min(b, v)) },
     FlightPlanSegmentType: { Origin: 0, Departure: 1, Enroute: 2, Arrival: 3, Approach: 4, Destination: 5 },
@@ -165,7 +230,9 @@ const sandbox = {
     AltitudeRestrictionType: { Unused: 0, At: 1, AtOrAbove: 2, AtOrBelow: 3, Between: 4 },
     UnitType: { METER: { convertTo: (m) => m * 3.280839895 }, FOOT: {} }
   },
-  garminsdk: {},
+  garminsdk: {
+    NavIndicatorController: MockNavIndicatorController
+  },
   g1000nximfd: {
     G1000AvionicsPlugin: class { constructor(binder) { this.binder = binder; } }
   }
@@ -761,6 +828,152 @@ test('raim_split_hh_mm_and_fpl_destination_prepopulation', () => {
   assert.ok(bundleCode.includes('wt-gps-edit-seg'), 'RAIM ARV Time must render separate HH and MM editable spans');
   assert.ok(bundleCode.includes('this.raimManualHour') && bundleCode.includes('this.raimManualMinute'), 'RAIM ARV Time must track independent manual hour and minute values');
   assert.ok(bundleCode.includes('destAirportIdent || lastEnrAirportIdent'), 'RAIM default target must prioritize FPL destination airport');
+});
+
+test('out_of_range_loc_no_centered_needle_no_stale_ident_or_gs', () => {
+  // Verify N1/N3/N4 patches on NavProcessor & NavIndicatorController and N2 NAV ident visibility sync
+  assert.equal(MockNavProcessor.prototype.__wtg1000NavSignalValidPatched, true, 'NavProcessor out-of-range fix must patch prototype');
+  assert.equal(MockNavIndicatorController.prototype.__wtg1000NavSignalGuardPatched, true, 'NavIndicatorController out-of-range guard must patch prototype');
+  const comH = sandbox.__WTG1000_COM_HELPER__;
+  assert.ok(comH && typeof comH.syncNavRadioIdentVisibility === 'function', 'syncNavRadioIdentVisibility must be exposed');
+
+  // Event bus harness for NavIndicatorController live signal watcher
+  const navBusHandlers = new Map();
+  const navBus = {
+    getSubscriber: () => ({
+      on: (topic) => ({
+        handle: (fn) => {
+          if (!navBusHandlers.has(topic)) navBusHandlers.set(topic, []);
+          navBusHandlers.get(topic).push(fn);
+        }
+      })
+    }),
+    pub: (topic, data) => {
+      for (const fn of (navBusHandlers.get(topic) || [])) fn(data);
+    }
+  };
+
+  let pubToFrom = null, pubObs = null, pubLoc = null, pubGs = null;
+  const proc = new MockNavProcessor({
+    publishToFrom(tf) { pubToFrom = tf; },
+    publishObsHeading(o) { pubObs = o; },
+    publishLocalizer(l) { pubLoc = l; },
+    publishGlideslope(g) { pubGs = g; }
+  });
+  const nic = new MockNavIndicatorController(navBus);
+
+  // Mock #NavComBox #Left with NAV1 stale IPWT (sig=0) and NAV2 active SEA (sig=256)
+  const nav1Ident = { textContent: 'IPWT', style: { display: '' } };
+  const nav2Ident = { textContent: 'SEA', style: { display: 'none' } };
+  const navRows = [
+    { classList: { contains: () => false }, querySelector: (s) => s === '.navcom-ident' ? nav1Ident : null },
+    { classList: { contains: () => false }, querySelector: (s) => s === '.navcom-ident' ? nav2Ident : null }
+  ];
+  const origQs = sandbox.document.querySelector;
+  sandbox.document.querySelector = (sel) => {
+    if (sel === '#NavComBox #Left') return { querySelectorAll: () => navRows };
+    return origQs(sel);
+  };
+  try {
+    // Scenario 1: In range (15 NM from KPWT) -> IPWT visible, toFrom=1, hasLoc=true, hasGs=true, VDI active
+    simvars['NAV SIGNAL:1'] = 256;
+    simvars['NAV HAS NAV:1'] = 1;
+    simvars['NAV HAS LOCALIZER:1'] = 1;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 1;
+    simvars['NAV TOFROM:1'] = 1;
+    simvars['NAV GLIDE SLOPE ERROR:1'] = -0.338;
+    simvars['NAV IDENT:1'] = 'IPWT';
+    simvars['NAV SIGNAL:2'] = 256;
+    simvars['NAV HAS NAV:2'] = 1;
+    simvars['NAV IDENT:2'] = 'SEA';
+    proc.navSources[0].toFrom = 1; proc.navSources[0].obs = 0; proc.navSources[0].hasLocalizer = true; proc.navSources[0].hasGlideslope = true;
+    proc.switchCdiSrc(0);
+    nic.updateSensitivity();
+    comH.syncNavRadioIdentVisibility();
+    assert.equal(pubToFrom, 1, 'In-range switchCdiSrc must publish live toFrom=1');
+    assert.equal(pubObs, 0, 'N1: switchCdiSrc must publish obs=0 (not skip falsy 0)');
+    assert.equal(nic.navStates[0].toFrom, 1);
+    assert.equal(nic.navStates[0].hasLocalizer, true);
+    assert.equal(nic.navStates[0].hasGlideslope, true);
+    assert.equal(nic.vdi.noStr.get(), '', 'In-range VDI must NOT show NO GS');
+    assert.equal(nav1Ident.style.display, '', 'In-range NAV1 IPWT ident must be visible');
+
+    // Scenario 2 (exact KPWT user repro): NAV1 -> GPS -> 25 NM out of range -> NAV1 while NAV2 SEA has sig=256
+    simvars['NAV SIGNAL:1'] = 0;
+    simvars['NAV HAS NAV:1'] = 0;
+    simvars['NAV HAS LOCALIZER:1'] = 0;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 0;
+    simvars['NAV TOFROM:1'] = 0;
+    simvars['NAV GLIDE SLOPE ERROR:1'] = 0;
+    proc.navSources[0].toFrom = 0; proc.navSources[0].hasLocalizer = false; proc.navSources[0].hasGlideslope = false; proc.navSources[0].glideslopeAngle = 0;
+    // Simulate stale NavIndicatorController state left from earlier in-range leg
+    nic.navStates[0].toFrom = 1; nic.navStates[0].hasLocalizer = true; nic.navStates[0].hasGlideslope = true;
+    pubToFrom = null; pubLoc = null; pubGs = null;
+    proc.switchCdiSrc(0);
+    nic.updateComponentsDisplay();
+    comH.syncNavRadioIdentVisibility();
+    assert.equal(pubToFrom, 0, 'N1: Out-of-range switchCdiSrc MUST publish VorToFrom.OFF (0)');
+    assert.equal(pubLoc && pubLoc.isValid, false, 'N3: Out-of-range switchCdiSrc MUST publish localizer isValid=false');
+    assert.equal(pubGs && pubGs.isValid, false, 'N4: Out-of-range switchCdiSrc MUST publish glideslope isValid=false');
+    assert.equal(nic.navStates[0].toFrom, 0, 'Out-of-range NavIndicatorController MUST clear toFrom to OFF (no centered LOC bar)');
+    assert.equal(nic.navStates[0].hasLocalizer, false, 'Out-of-range NavIndicatorController MUST clear hasLocalizer');
+    assert.equal(nic.navStates[0].hasGlideslope, false, 'Out-of-range NavIndicatorController MUST clear hasGlideslope');
+    assert.equal(nic.vdi.noStr.get(), 'NO', 'Out-of-range VDI MUST show NO GS');
+    assert.equal(nav1Ident.style.display, 'none', 'N2: Out-of-range NAV1 stale IPWT ident MUST be hidden even when NAV2 has signal=256');
+    assert.equal(nav2Ident.style.display, '', 'N2: In-range NAV2 SEA ident MUST remain visible');
+
+    // N3/N4 direct handler regression: onLocalizerCourse & onGlideslopeDeviation publish isValid=false when lost
+    pubLoc = null; pubGs = null;
+    proc.onLocalizerCourse(197, proc.navSources[0].srcId);
+    proc.onGlideslopeDeviation(0, proc.navSources[0].srcId);
+    assert.equal(pubLoc && pubLoc.isValid, false, 'N3: onLocalizerCourse must publish isValid=false when hasLocalizer=false');
+    assert.equal(pubGs && pubGs.isValid, false, 'N4: onGlideslopeDeviation must publish isValid=false when hasGlideslope=false even if glideslopeAngle=0');
+
+    // Scenario 4 (live re-acquisition 25 NM -> 15 NM staying on NAV1): updateSensitivity MUST clear NO GS & hydrate gsDeviation!
+    simvars['NAV SIGNAL:1'] = 256;
+    simvars['NAV HAS NAV:1'] = 1;
+    simvars['NAV HAS LOCALIZER:1'] = 1;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 1;
+    simvars['NAV TOFROM:1'] = 1;
+    simvars['NAV GLIDE SLOPE ERROR:1'] = -0.338;
+    const prevDevUpdates = nic.vdiDevUpdates;
+    nic.updateSensitivity();
+    comH.syncNavRadioIdentVisibility();
+    assert.equal(nic.navStates[0].toFrom, 1, 'Re-acquisition must restore toFrom=1');
+    assert.equal(nic.navStates[0].hasGlideslope, true, 'Re-acquisition must restore hasGlideslope=true');
+    assert.equal(nic.navStates[0].gsDeviation, -0.338, 'Re-acquisition must hydrate live gsDeviation from NAV GLIDE SLOPE ERROR');
+    assert.equal(nic.vdi.noStr.get(), '', 'Re-acquisition via updateSensitivity MUST clear NO GS (no stuck NO GS!)');
+    assert.ok(nic.vdiDevUpdates > prevDevUpdates, 'Re-acquisition MUST call vdi.updateDeviation()');
+    assert.equal(nav1Ident.style.display, '', 'In-range NAV1 IPWT ident MUST reappear');
+    assert.equal(nav1Ident.textContent, 'IPWT');
+
+    // Scenario 3 (live signal loss 15 NM -> 25 NM staying on NAV1 via bus event, Carenado pre-bound NavProcessor path)
+    simvars['NAV SIGNAL:1'] = 0;
+    simvars['NAV HAS NAV:1'] = 0;
+    simvars['NAV HAS LOCALIZER:1'] = 0;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 0;
+    simvars['NAV TOFROM:1'] = 0;
+    navBus.pub('nav_signal_1', 0);
+    assert.equal(nic.navStates[0].toFrom, 0, 'Live signal loss via bus must immediately clear toFrom to OFF');
+    assert.equal(nic.navStates[0].hasLocalizer, false, 'Live signal loss via bus must clear hasLocalizer');
+    assert.equal(nic.navStates[0].hasGlideslope, false, 'Live signal loss via bus must clear hasGlideslope');
+    assert.equal(nic.vdi.noStr.get(), 'NO', 'Live signal loss via bus must immediately show NO GS');
+
+    // VDI desync self-repair: if hasGlideslope is already true yet VDI still shows NO GS, sanitizeActiveNavState repairs it
+    simvars['NAV SIGNAL:1'] = 256;
+    simvars['NAV HAS NAV:1'] = 1;
+    simvars['NAV HAS LOCALIZER:1'] = 1;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 1;
+    simvars['NAV TOFROM:1'] = 1;
+    nic.navStates[0].toFrom = 1;
+    nic.navStates[0].hasLocalizer = true;
+    nic.navStates[0].hasGlideslope = true;
+    nic.vdi.noStr.set('NO');
+    nic.updateComponentsData();
+    assert.equal(nic.vdi.noStr.get(), '', 'VDI NO GS desync guard must repair stale NO GS even when st.hasGlideslope is already true');
+  } finally {
+    sandbox.document.querySelector = origQs;
+  }
 });
 
 if (process.exitCode) {

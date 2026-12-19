@@ -365,6 +365,69 @@ function createSandbox({ context = 'MFD' } = {}) {
     tryDeactivate() { this.state = 1; }
   }
 
+  class MockNavProcessor {
+    constructor(publisher) {
+      this.publisher = publisher;
+      this.cdiSourceIdx = 2; // GPS
+      this.navSources = [
+        { srcId: { type: 0, index: 1 }, _signal: 0, _valid: false, toFrom: 0, obs: 197, hasLocalizer: false, hasGlideslope: false, activeCdi: false },
+        { srcId: { type: 0, index: 2 }, _signal: 0, _valid: false, toFrom: 0, obs: 0, hasLocalizer: false, hasGlideslope: false, activeCdi: false },
+        { srcId: { type: 1, index: 1 }, _signal: 1, _valid: true, toFrom: 1, obs: 180, hasLocalizer: false, hasGlideslope: false, activeCdi: true }
+      ];
+    }
+    switchCdiSrc(idx) {
+      this.cdiSourceIdx = idx;
+      const src = this.navSources[idx];
+      // Stock msfssdk bug: skips publishToFrom when src.toFrom === 0 (falsy)!
+      if (src.toFrom) this.publisher.publishToFrom(src.toFrom, src.srcId);
+    }
+    initCdi() {}
+    onLocalizerCourse(course, source) {
+      // Stock msfssdk bug: only publishes when hasLocalizer === true!
+      for (const ns of this.navSources) {
+        if (ns.srcId == source && ns.hasLocalizer && course !== null) {
+          this.publisher.publishLocalizer({ isValid: true, course, source }, source);
+        }
+      }
+    }
+    onGlideslopeDeviation(dev, source) {
+      // Stock msfssdk bug: skips publishing when glideslopeAngle === 0!
+      for (const ns of this.navSources) {
+        if (ns.srcId == source && dev !== null && ns.glideslopeAngle) {
+          this.publisher.publishGlideslope({ isValid: ns.hasGlideslope, deviation: dev, gsAngle: ns.glideslopeAngle, source }, source);
+        }
+      }
+    }
+  }
+
+  class MockNavIndicatorController {
+    constructor(busRef) {
+      this.bus = busRef || bus;
+      this.activeSourceIndex = 0;
+      this.navStates = [
+        { source: { type: 0, index: 1 }, isLocalizer: true, toFrom: 1, hasLocalizer: true, hasGlideslope: true, deviation: 0, gsDeviation: null },
+        { source: { type: 0, index: 2 }, isLocalizer: false, toFrom: 0, hasLocalizer: false, hasGlideslope: false, deviation: 0, gsDeviation: null },
+        { source: { type: 1, index: 1 }, isLocalizer: false, toFrom: 1, hasLocalizer: false, hasGlideslope: false, deviation: 0, gsDeviation: null }
+      ];
+      let noStrVal = '';
+      this.vdiUpdates = 0;
+      this.vdiDevUpdates = 0;
+      this.vdi = {
+        noStr: { get: () => noStrVal, set: (v) => { noStrVal = v; } },
+        updateSourceSensitivity: () => {
+          this.vdiUpdates++;
+          const st = this.navStates[this.activeSourceIndex];
+          noStrVal = (st && st.source.type === 0 && st.isLocalizer && !st.hasGlideslope) ? 'NO' : '';
+        },
+        updateDeviation: () => { this.vdiDevUpdates++; }
+      };
+    }
+    updateSensitivity() {}
+    updateComponentsDisplay() { this.updateComponentsData(); }
+    updateComponentsData() {}
+    updateVNavDisplayMode() { this.vdi.updateSourceSensitivity(); }
+  }
+
   const registeredPlugins = [];
   const sandbox = {
     console: { log() {}, warn() {}, error() {}, info() {} },
@@ -448,6 +511,7 @@ function createSandbox({ context = 'MFD' } = {}) {
       APVSDirector: MockAPVSDirector,
       APPitchDirector: MockAPPitchDirector,
       Autopilot: MockAutopilot,
+      NavProcessor: MockNavProcessor,
       DirectorState: { Inactive: 0, Armed: 1, Active: 2 },
       APLateralModes: { NONE: 0, ROLL: 1, LEVEL: 2, GPSS: 3, HEADING: 4, VOR: 5, LOC: 6, BC: 7, NAV: 8, TO: 9, GA: 10 },
       APVerticalModes: { NONE: 0, LEVEL: 1, PITCH: 2, VS: 3, FLC: 4, ALT: 5, PATH: 6, GP: 7, GS: 8, CAP: 9, TO: 10, GA: 11 },
@@ -471,6 +535,7 @@ function createSandbox({ context = 'MFD' } = {}) {
       GarminAutopilot: MockGarminAutopilot,
       GarminNavToNavManager: MockGarminNavToNavManager,
       GarminVNavComputer: MockGarminVNavComputer,
+      NavIndicatorController: MockNavIndicatorController,
       GarminMapKeys: { Range: 'range' },
       ApproachType: { APPROACH_TYPE_ILS: 4, APPROACH_TYPE_LOCALIZER: 5 }
     },
@@ -1259,6 +1324,116 @@ suite('fuzz_nearest_airport_criteria_300_trials', () => {
       assert.equal(got, expected, `Trial ${i}: minLen=${minLenFt} surfMask=${surfMask} got=${got} expected=${expected}`);
     }
     checks++;
+  }
+  return checks;
+});
+
+// =========================================================================
+// 12. Out-of-Range Localizer / VOR CDI, GS & Ident Invariant Fuzzer (300 trials)
+// =========================================================================
+suite('fuzz_out_of_range_loc_cdi_gs_and_ident_300_trials', () => {
+  const rng = makeRng(SEED ^ 0x10C0012);
+  const env = createSandbox({ context: 'PFD' });
+  const { sandbox, simvars } = env;
+
+  let lastPubToFrom = null;
+  let lastPubLoc = null;
+  let lastPubGs = null;
+  const pub = {
+    publishToFrom(tf) { lastPubToFrom = tf; },
+    publishObsHeading() {},
+    publishLocalizer(l) { lastPubLoc = l; },
+    publishGlideslope(g) { lastPubGs = g; }
+  };
+  const proc = new sandbox.msfssdk.NavProcessor(pub);
+  const nic = new sandbox.garminsdk.NavIndicatorController(env.bus);
+  const comH = sandbox.__WTG1000_COM_HELPER__;
+  assert.ok(comH && typeof comH.syncNavRadioIdentVisibility === 'function', 'syncNavRadioIdentVisibility must be exposed');
+
+  // Wire mock #NavComBox #Left so every trial also fuzzes NAV1 vs NAV2 ident independence
+  const nav1Ident = { textContent: 'IPWT', style: { display: '' } };
+  const nav2Ident = { textContent: 'SEA', style: { display: '' } };
+  const navRows = [
+    { classList: { contains: () => false }, querySelector: (s) => s === '.navcom-ident' ? nav1Ident : null },
+    { classList: { contains: () => false }, querySelector: (s) => s === '.navcom-ident' ? nav2Ident : null }
+  ];
+  const origQs = sandbox.document.querySelector;
+  sandbox.document.querySelector = (sel) => (sel === '#NavComBox #Left' ? { querySelectorAll: () => navRows } : origQs(sel));
+
+  let checks = 0;
+  try {
+    // Attach live bus watcher on first call
+    nic.updateSensitivity();
+
+    for (let i = 0; i < 300; i++) {
+      const inRange = rng.bool(0.5);
+      const hasGs = inRange && rng.bool(0.6);
+      const hasLoc = inRange && rng.bool(0.8);
+      const sig = inRange ? rng.int(1, 256) : 0;
+      const toFrom = inRange ? rng.pick([1, 2]) : 0;
+      const gsErr = hasGs ? rng.int(-150, 150) / 100 : 0;
+      const nav2InRange = rng.bool(0.5);
+
+      simvars['NAV SIGNAL:1'] = sig;
+      simvars['NAV HAS NAV:1'] = inRange ? 1 : 0;
+      simvars['NAV HAS LOCALIZER:1'] = hasLoc ? 1 : 0;
+      simvars['NAV HAS GLIDE SLOPE:1'] = hasGs ? 1 : 0;
+      simvars['NAV TOFROM:1'] = toFrom;
+      simvars['NAV GLIDE SLOPE ERROR:1'] = gsErr;
+      simvars['NAV IDENT:1'] = 'IPWT';
+      simvars['NAV SIGNAL:2'] = nav2InRange ? rng.int(1, 256) : 0;
+      simvars['NAV HAS NAV:2'] = nav2InRange ? 1 : 0;
+      simvars['NAV IDENT:2'] = 'SEA';
+
+      // Alternate between CDI switch (with stale in-range state) and live bus transition staying on NAV1
+      const viaLiveBusOnly = (i % 3 === 0);
+      nic.activeSourceIndex = 0;
+      proc.navSources[0].toFrom = toFrom;
+      proc.navSources[0].hasLocalizer = hasLoc;
+      proc.navSources[0].hasGlideslope = hasGs;
+      proc.navSources[0].glideslopeAngle = hasGs ? 3.0 : 0;
+
+      lastPubToFrom = null; lastPubLoc = null; lastPubGs = null;
+      if (viaLiveBusOnly) {
+        env.bus.getPublisher().pub('nav_signal_1', sig);
+        env.bus.getPublisher().pub('nav_glideslope_1', hasGs);
+      } else {
+        // Seed stale in-range state (simulating earlier flight leg before going out of range on GPS!)
+        nic.navStates[0].toFrom = 1;
+        nic.navStates[0].hasLocalizer = true;
+        nic.navStates[0].hasGlideslope = true;
+        proc.switchCdiSrc(0);
+        nic.updateSensitivity();
+        nic.updateComponentsData();
+      }
+      comH.syncNavRadioIdentVisibility();
+
+      if (!inRange) {
+        if (!viaLiveBusOnly) {
+          assert.equal(lastPubToFrom, 0, `Trial ${i}: N1 switchCdiSrc MUST publish VorToFrom.OFF (0) when out of range`);
+          assert.equal(lastPubLoc && lastPubLoc.isValid, false, `Trial ${i}: N3 switchCdiSrc MUST publish localizer isValid=false when out of range`);
+          assert.equal(lastPubGs && lastPubGs.isValid, false, `Trial ${i}: N4 switchCdiSrc MUST publish glideslope isValid=false when out of range`);
+        }
+        assert.equal(nic.navStates[0].toFrom, 0, `Trial ${i}: NavIndicatorController MUST force toFrom=OFF (no false centered needle!)`);
+        assert.equal(nic.navStates[0].hasLocalizer, false, `Trial ${i}: NavIndicatorController MUST clear hasLocalizer when out of range`);
+        assert.equal(nic.navStates[0].hasGlideslope, false, `Trial ${i}: NavIndicatorController MUST clear hasGlideslope when out of range (show NO GS)`);
+        assert.equal(nic.vdi.noStr.get(), 'NO', `Trial ${i}: Out-of-range VDI MUST show NO GS`);
+        assert.equal(nav1Ident.style.display, 'none', `Trial ${i}: Out-of-range NAV1 IPWT must stay hidden even when nav2InRange=${nav2InRange}`);
+      } else {
+        if (!viaLiveBusOnly) {
+          assert.equal(lastPubToFrom, toFrom, `Trial ${i}: In-range switchCdiSrc must publish live toFrom=${toFrom}`);
+        }
+        assert.equal(nic.navStates[0].toFrom, toFrom, `Trial ${i}: In-range toFrom must match live=${toFrom}`);
+        assert.equal(nic.navStates[0].hasLocalizer, hasLoc);
+        assert.equal(nic.navStates[0].hasGlideslope, hasGs);
+        assert.equal(nic.vdi.noStr.get(), hasGs ? '' : 'NO', `Trial ${i}: VDI NO GS must match live hasGs=${hasGs}`);
+        assert.equal(nav1Ident.style.display, '', `Trial ${i}: In-range NAV1 IPWT must be visible`);
+      }
+      assert.equal(nav2Ident.style.display, nav2InRange ? '' : 'none', `Trial ${i}: NAV2 SEA ident must track NAV2 signal independently`);
+      checks++;
+    }
+  } finally {
+    sandbox.document.querySelector = origQs;
   }
   return checks;
 });

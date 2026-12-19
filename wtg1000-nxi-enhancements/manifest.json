@@ -4,14 +4,14 @@
     "title": "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer": "Garmin / Working Title",
     "creator": "Community Real-World IFR Enhancement",
-    "package_version": "2.2.11",
+    "package_version": "2.2.12",
     "minimum_game_version": "1.36.2",
     "release_notes": {
         "neutral": {
-            "LastUpdate": "v2.2.11 (Build 831): Splits AUX - GPS Status RAIM Prediction ARV Time into independent HH (00-23) and MM (00-59) FMS-knob fields (no clock drift when manually edited, CLR resets to FPL ETA) and reliably pre-populates the FPL destination airport (including Direct-To and approach-loaded FPLs).",
+            "LastUpdate": "v2.2.12 (Build 832): Fixes out-of-range localizer/VOR false centered CDI needle, stale NAV1 ident when NAV2 has signal, stale localizer validity, and frozen glideslope diamond (now properly shows NO GS out of range and restores live GS diamond on re-acquisition) across stock WT G1000 and 3rd-party G1000 aircraft.",
             "OlderHistory": ""
         }
     },
     "package_order_hint": "NONE",
-    "total_package_size": "00000000000000933156"
+    "total_package_size": "00000000000000951735"
 }
