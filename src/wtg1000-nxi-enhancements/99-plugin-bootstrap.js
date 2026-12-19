@@ -77,8 +77,8 @@
                 installIlsNavToNavFix(binder);
                 installAvionicsFailureSystem(binder);
                 installNavComEnhancements(binder);
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 830);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 830);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 831);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 831);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

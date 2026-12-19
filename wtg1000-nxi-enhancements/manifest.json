@@ -4,14 +4,14 @@
     "title": "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer": "Garmin / Working Title",
     "creator": "Community Real-World IFR Enhancement",
-    "package_version": "2.2.10",
+    "package_version": "2.2.11",
     "minimum_game_version": "1.36.2",
     "release_notes": {
         "neutral": {
-            "LastUpdate": "v2.2.10 (Build 830): Applies real-world G1000 NXi Nearest Airport Criteria (AUX -> System Setup: Hard Only + 3,000 ft default, excluding Closed, HeliportOnly, and Private airports) to the CCW FMS-knob Waypoint Selection Submenu Nearest tab with live criteria sync, and adds automated CI linting + property-based fuzz testing.",
+            "LastUpdate": "v2.2.11 (Build 831): Splits AUX - GPS Status RAIM Prediction ARV Time into independent HH (00-23) and MM (00-59) FMS-knob fields (no clock drift when manually edited, CLR resets to FPL ETA) and reliably pre-populates the FPL destination airport (including Direct-To and approach-loaded FPLs).",
             "OlderHistory": ""
         }
     },
     "package_order_hint": "NONE",
-    "total_package_size": "00000000000000926291"
+    "total_package_size": "00000000000000933156"
 }

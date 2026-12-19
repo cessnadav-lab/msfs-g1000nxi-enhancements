@@ -757,6 +757,12 @@ test('nearest_airport_submenu_criteria_filtering', () => {
   assert.equal(subH.matchesNearestAirportCriteria(privStrip, { minLengthFt: 0, surfaceTypes: 2 | 4 | 8 }), false, 'Private strip rejected even under Any + 0 ft');
 });
 
+test('raim_split_hh_mm_and_fpl_destination_prepopulation', () => {
+  assert.ok(bundleCode.includes('wt-gps-edit-seg'), 'RAIM ARV Time must render separate HH and MM editable spans');
+  assert.ok(bundleCode.includes('this.raimManualHour') && bundleCode.includes('this.raimManualMinute'), 'RAIM ARV Time must track independent manual hour and minute values');
+  assert.ok(bundleCode.includes('destAirportIdent || lastEnrAirportIdent'), 'RAIM default target must prioritize FPL destination airport');
+});
+
 if (process.exitCode) {
   console.error('CI VALIDATION FAILED');
   process.exit(process.exitCode);

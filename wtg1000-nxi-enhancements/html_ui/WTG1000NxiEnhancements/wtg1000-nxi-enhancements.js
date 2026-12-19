@@ -1,6 +1,6 @@
 /**
  * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
- * Version: 2.2.10 (Build 830)
+ * Version: 2.2.11 (Build 831)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
  * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
@@ -22,7 +22,7 @@
         return;
     }
     const shouldInstallG1000Enhancements = true;
-    window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 830;
+    window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 831;
 
     // =========================================================================
     // 1. WTG1000 NXi Missed-Approach Procedure Load Fix (PFD & MFD)
@@ -5682,6 +5682,9 @@
                 '.wt-gps-sep { border-top: 1px solid rgb(105, 110, 118); margin: 5px 0; }',
                 '.wt-gps-edit { color: cyan !important; padding: 0 4px; border-radius: 2px; }',
                 '.wt-gps-edit.wt-selected { background: cyan !important; color: #000 !important; }',
+                '.wt-gps-time-wrap { color: cyan !important; display: inline-flex; align-items: center; }',
+                '.wt-gps-edit-seg { color: cyan !important; padding: 0 2px; border-radius: 2px; display: inline-block; }',
+                '.wt-gps-edit-seg.wt-selected { background: cyan !important; color: #000 !important; }',
                 '.wt-gps-raim-btn-wrap { display: flex; flex-direction: column; align-items: center; margin-top: 8px; }',
                 '.wt-gps-raim-btn {',
                 '  border: 1px solid rgb(150, 155, 165); border-radius: 5px; padding: 3px 14px;',
@@ -8223,10 +8226,14 @@
                 this.contentRef = sdk.FSComponent.createRef();
                 this.selectedRx = 1; // 1 = GPS1, 2 = GPS2
                 this.rightMode = 'raim'; // 'raim' | 'sbas'
-                this.focusedField = 0; // RAIM: 0=WPT, 1=ARV Time, 2=ARV Date, 3=Compute RAIM?; SBAS: 0=EGNOS, 1=MSAS, 2=WAAS
+                this.focusedField = 0; // RAIM: 0=WPT, 1=ARV Hour (HH), 2=ARV Min (MM), 3=ARV Date, 4=Compute RAIM?; SBAS: 0=EGNOS, 1=MSAS, 2=WAAS
                 this.raimWptIdent = '';
                 this.raimMinOffset = 15;
                 this.raimDayOffset = 0;
+                this.raimManualHour = null;
+                this.raimManualMinute = null;
+                this._lastDisplayedArvHour = 0;
+                this._lastDisplayedArvMin = 15;
                 this.raimUserEditedWpt = false;
                 this.raimUserEditedTime = false;
                 this.raimUserEditedDate = false;
@@ -8267,12 +8274,36 @@
                 let hasPlan = false;
                 let planLen = 0;
                 try {
-                    const fms = submenuFms || failureRuntime.fms;
+                    let fms = submenuFms || failureRuntime.fms || (this.props && this.props.fms) || null;
+                    if (!fms && typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+                        const mfdEl = document.querySelector('wtg1000-mfd');
+                        if (mfdEl && mfdEl.fms) fms = mfdEl.fms;
+                    }
+                    const extractLegIdent = function (ld) {
+                        if (!ld) return '';
+                        if (ld.leg && ld.leg.fixIcao) {
+                            const id = sdk.ICAO.getIdent(ld.leg.fixIcao).trim();
+                            if (id) return id;
+                        }
+                        if (ld.name) return String(ld.name).trim();
+                        return '';
+                    };
+                    const isRunwayLeg = function (ld) {
+                        if (!ld) return false;
+                        const fixIcao = (ld.leg && ld.leg.fixIcao) ? String(ld.leg.fixIcao) : '';
+                        if (fixIcao.charAt(0) === 'R') return true;
+                        const nm = extractLegIdent(ld);
+                        return /^RW\d{1,2}[LCRW]?$/i.test(nm);
+                    };
+
                     if (fms && typeof fms.hasPrimaryFlightPlan === 'function' && fms.hasPrimaryFlightPlan()) {
                         const plan = fms.getPrimaryFlightPlan();
-                        if (plan && plan.length > 0) {
+                        const destIcao = plan && plan.destinationAirport ? String(plan.destinationAirport) : '';
+                        const destAirportIdent = destIcao ? sdk.ICAO.getIdent(destIcao).trim() : '';
+
+                        if (plan && (plan.length > 0 || destAirportIdent)) {
                             hasPlan = true;
-                            planLen = plan.length;
+                            planLen = Number(plan.length) || 0;
                             const FST = sdk.FlightPlanSegmentType || {};
                             const FTF = sdk.FixTypeFlags || {};
                             const LDF = sdk.LegDefinitionFlags || {};
@@ -8280,17 +8311,8 @@
                             const missedFlag = LDF.MissedApproach || 2;
                             const apprSegType = FST.Approach !== undefined ? FST.Approach : 5;
 
-                            const extractLegIdent = function (ld) {
-                                if (!ld) return '';
-                                if (ld.leg && ld.leg.fixIcao) {
-                                    const id = sdk.ICAO.getIdent(ld.leg.fixIcao).trim();
-                                    if (id) return id;
-                                }
-                                if (ld.name) return String(ld.name).trim();
-                                return '';
-                            };
-
-                            // Priority 1: Loaded Approach MAPt (explicit FixTypeFlags.MAP, else last non-missed leg in Approach segment)
+                            // 1) Find ETA target leg index (loaded approach MAPt if present, else final non-missed leg in FPL)
+                            let fallbackLegIdent = '';
                             const segIter = (typeof plan.segments === 'function') ? Array.from(plan.segments()) : [];
                             for (let s = 0; s < segIter.length; s++) {
                                 const seg = segIter[s];
@@ -8311,43 +8333,44 @@
                                 }
                                 const chosen = mapIdx >= 0 ? mapIdx : lastNonMissedIdx;
                                 if (chosen >= 0) {
+                                    targetGlobalIdx = chosen;
                                     const chosenLd = plan.tryGetLeg(chosen);
-                                    const chosenId = extractLegIdent(chosenLd);
-                                    if (chosenId) {
-                                        targetIdent = chosenId;
-                                        targetGlobalIdx = chosen;
-                                        break;
+                                    if (chosenLd && !isRunwayLeg(chosenLd)) {
+                                        fallbackLegIdent = extractLegIdent(chosenLd);
                                     }
+                                    break;
                                 }
                             }
 
-                            // Priority 2: No approach loaded -> Destination airport / final non-missed waypoint in flight plan
-                            if (!targetIdent) {
-                                for (let g = plan.length - 1; g >= 0; g--) {
-                                    const ld = plan.tryGetLeg(g);
-                                    if (!ld || (((Number(ld.flags) || 0) & missedFlag) !== 0)) continue;
-                                    const id = extractLegIdent(ld);
-                                    if (id) {
-                                        targetIdent = id;
-                                        targetGlobalIdx = g;
-                                        break;
-                                    }
+                            // Scan backwards for final non-missed leg (also handles enroute-only FPLs without destinationAirport set)
+                            let lastEnrIdent = '';
+                            let lastEnrAirportIdent = '';
+                            for (let g = planLen - 1; g >= 0; g--) {
+                                const ld = plan.tryGetLeg(g);
+                                if (!ld || (((Number(ld.flags) || 0) & missedFlag) !== 0)) continue;
+                                const id = extractLegIdent(ld);
+                                if (!id) continue;
+                                if (targetGlobalIdx < 0) targetGlobalIdx = g;
+                                const fixIcao = (ld.leg && ld.leg.fixIcao) ? String(ld.leg.fixIcao) : '';
+                                if (!lastEnrAirportIdent && fixIcao.charAt(0) === 'A') {
+                                    lastEnrAirportIdent = id;
                                 }
-                                if (plan.destinationAirport) {
-                                    const destId = sdk.ICAO.getIdent(plan.destinationAirport).trim();
-                                    if (destId) {
-                                        targetIdent = destId;
-                                        if (targetGlobalIdx < 0) targetGlobalIdx = plan.length - 1;
-                                    }
+                                if (!lastEnrIdent && !isRunwayLeg(ld)) {
+                                    lastEnrIdent = id;
                                 }
                             }
+
+                            // Destination ident priority:
+                            //   1) Explicit FPL destination airport (plan.destinationAirport, e.g. KPAE)
+                            //   2) Last airport leg in FPL (e.g. enroute-only FPL KAWO -> KPAE)
+                            //   3) Final non-runway waypoint / approach MAPt in FPL
+                            targetIdent = destAirportIdent || lastEnrAirportIdent || lastEnrIdent || fallbackLegIdent;
 
                             // Compute live FPL ETE / ETA to targetGlobalIdx
-                            if (targetIdent && targetGlobalIdx >= 0) {
-                                const actIdx = Math.max(0, Math.min(plan.length - 1, Number(plan.activeLateralLeg) || 0));
+                            if (targetIdent && targetGlobalIdx >= 0 && planLen > 0) {
+                                const actIdx = Math.max(0, Math.min(planLen - 1, Number(plan.activeLateralLeg) || 0));
                                 let totalMeters = 0;
                                 if (targetGlobalIdx >= actIdx) {
-                                    // Do NOT use GPS WP DISTANCE when Direct-To Random Plan 1 is active (belongs to DTO plan, not primary plan)
                                     const isPrimaryPlanActive = !(fms.flightPlanner && typeof fms.flightPlanner.activePlanIndex === 'number' && fms.flightPlanner.activePlanIndex !== 0);
                                     let activeRemMeters = -1;
                                     if (isPrimaryPlanActive) {
@@ -8386,12 +8409,57 @@
                                     ident: targetIdent,
                                     minOffset: eteMin,
                                     dayOffset: dayRoll,
-                                    planKey: targetIdent + '@' + planLen,
+                                    planKey: targetIdent + '@' + planLen + ':' + targetGlobalIdx,
                                     hasFplEta: true
+                                };
+                            } else if (targetIdent) {
+                                return {
+                                    ident: targetIdent,
+                                    minOffset: 15,
+                                    dayOffset: 0,
+                                    planKey: targetIdent + '@' + planLen,
+                                    hasFplEta: false
                                 };
                             }
                         }
                     }
+
+                    // Fallback: Active Direct-To Random flight plan (activePlanIndex === 1) when primary FPL is empty
+                    if (!targetIdent && fms && fms.flightPlanner && typeof fms.flightPlanner.hasActiveFlightPlan === 'function' && fms.flightPlanner.hasActiveFlightPlan()) {
+                        const activePlan = fms.flightPlanner.getActiveFlightPlan();
+                        if (activePlan && activePlan.length > 0) {
+                            for (let g = activePlan.length - 1; g >= 0; g--) {
+                                const ld = activePlan.tryGetLeg(g);
+                                if (!ld || isRunwayLeg(ld)) continue;
+                                const id = extractLegIdent(ld);
+                                if (id) {
+                                    targetIdent = id;
+                                    hasPlan = true;
+                                    planLen = activePlan.length;
+                                    let wpDist = 0;
+                                    try {
+                                        if (typeof SimVar !== 'undefined') {
+                                            wpDist = Number(SimVar.GetSimVarValue('GPS WP DISTANCE', 'meters')) || 0;
+                                        }
+                                    } catch (e) {}
+                                    if (wpDist > 10) {
+                                        let speedKts = (isFinite(gsKts) && gsKts >= 25) ? gsKts : 110;
+                                        const eteMin = Math.max(1, Math.round(((wpDist / 1852) / speedKts) * 60));
+                                        const curTotalMin = Math.floor((Number(zuluSec) || 0) / 60);
+                                        return {
+                                            ident: targetIdent,
+                                            minOffset: eteMin,
+                                            dayOffset: Math.floor((curTotalMin + eteMin) / 1440),
+                                            planKey: 'DTO:' + targetIdent + '@' + planLen,
+                                            hasFplEta: true
+                                        };
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
                     const FST = sdk.FacilitySearchType || {};
                     const aptSess = nearestSessions.get(FST.Airport !== undefined ? FST.Airport : 1);
                     if (aptSess && aptSess.sortedItems && aptSess.sortedItems.length > 0) {
@@ -8412,6 +8480,8 @@
                     this._lastAutoPlanKey = target.planKey;
                     this.raimUserEditedWpt = false;
                     this.raimUserEditedTime = false;
+                    this.raimManualHour = null;
+                    this.raimManualMinute = null;
                     this.raimUserEditedDate = false;
                 }
                 if (!this.raimUserEditedWpt || !this.raimWptIdent) {
@@ -8528,17 +8598,19 @@
                             self.raimState = 0;
                             safeSetSimVar('L:CT182T_GPS_RAIM_STATE', 'Number', 0);
                             self.setScrollEnabled(true);
-                            self.focusedField = 3; // Ready on Compute RAIM?
+                            self.focusedField = 4; // Ready on Compute RAIM?
                             self.renderGpsDom();
                         }
                     },
                     {
                         id: 'gps-raim-auto-fpl',
-                        renderContent: function () { return sdk.FSComponent.buildComponent('span', null, 'Reset to FPL MAPt / ETA'); },
+                        renderContent: function () { return sdk.FSComponent.buildComponent('span', null, 'Reset to FPL Dest / ETA'); },
                         isEnabled: self.rightMode === 'raim',
                         action: function () {
                             self.raimUserEditedWpt = false;
                             self.raimUserEditedTime = false;
+                            self.raimManualHour = null;
+                            self.raimManualMinute = null;
                             self.raimUserEditedDate = false;
                             self.raimState = 0;
                             safeSetSimVar('L:CT182T_GPS_RAIM_STATE', 'Number', 0);
@@ -8570,7 +8642,7 @@
                     return this.onMenuPressed();
                 }
                 if (this.scrollController.getIsScrollEnabled()) {
-                    const maxIdx = this.rightMode === 'raim' ? 3 : 2;
+                    const maxIdx = this.rightMode === 'raim' ? 4 : 2;
                     if (evt === mfdMod.FmsHEvent.LOWER_INC) {
                         this.focusedField = Math.min(maxIdx, this.focusedField + 1);
                         this.renderGpsDom();
@@ -8586,14 +8658,30 @@
                             return this.openRaimWaypointPicker(evt === mfdMod.FmsHEvent.UPPER_DEC);
                         }
                         if (this.focusedField === 1 && (evt === mfdMod.FmsHEvent.UPPER_INC || evt === mfdMod.FmsHEvent.UPPER_DEC)) {
+                            if (!this.raimUserEditedTime || this.raimManualHour === null || this.raimManualMinute === null) {
+                                this.raimManualHour = this._lastDisplayedArvHour;
+                                this.raimManualMinute = this._lastDisplayedArvMin;
+                            }
                             this.raimUserEditedTime = true;
-                            this.raimMinOffset += (evt === mfdMod.FmsHEvent.UPPER_INC ? 15 : -15);
+                            this.raimManualHour = (this.raimManualHour + (evt === mfdMod.FmsHEvent.UPPER_INC ? 1 : -1) + 24) % 24;
                             this.raimState = 0;
                             safeSetSimVar('L:CT182T_GPS_RAIM_STATE', 'Number', 0);
                             this.renderGpsDom();
                             return true;
                         }
                         if (this.focusedField === 2 && (evt === mfdMod.FmsHEvent.UPPER_INC || evt === mfdMod.FmsHEvent.UPPER_DEC)) {
+                            if (!this.raimUserEditedTime || this.raimManualHour === null || this.raimManualMinute === null) {
+                                this.raimManualHour = this._lastDisplayedArvHour;
+                                this.raimManualMinute = this._lastDisplayedArvMin;
+                            }
+                            this.raimUserEditedTime = true;
+                            this.raimManualMinute = (this.raimManualMinute + (evt === mfdMod.FmsHEvent.UPPER_INC ? 1 : -1) + 60) % 60;
+                            this.raimState = 0;
+                            safeSetSimVar('L:CT182T_GPS_RAIM_STATE', 'Number', 0);
+                            this.renderGpsDom();
+                            return true;
+                        }
+                        if (this.focusedField === 3 && (evt === mfdMod.FmsHEvent.UPPER_INC || evt === mfdMod.FmsHEvent.UPPER_DEC)) {
                             this.raimUserEditedDate = true;
                             this.raimDayOffset = Math.max(-30, Math.min(365, this.raimDayOffset + (evt === mfdMod.FmsHEvent.UPPER_INC ? 1 : -1)));
                             this.raimState = 0;
@@ -8602,14 +8690,16 @@
                             return true;
                         }
                         if (evt === mfdMod.FmsHEvent.CLR) {
-                            if (this.focusedField === 1 && this.raimUserEditedTime) {
+                            if ((this.focusedField === 1 || this.focusedField === 2) && this.raimUserEditedTime) {
                                 this.raimUserEditedTime = false;
+                                this.raimManualHour = null;
+                                this.raimManualMinute = null;
                                 this.raimMinOffset = 15;
                                 this.raimState = 0;
                                 this.renderGpsDom();
                                 return true;
                             }
-                            if (this.focusedField === 2 && this.raimUserEditedDate) {
+                            if (this.focusedField === 3 && this.raimUserEditedDate) {
                                 this.raimUserEditedDate = false;
                                 this.raimDayOffset = 0;
                                 this.raimState = 0;
@@ -8621,7 +8711,7 @@
                             return true;
                         }
                         if (evt === mfdMod.FmsHEvent.ENT) {
-                            if (this.focusedField < 3) {
+                            if (this.focusedField < 4) {
                                 this.focusedField++;
                                 this.renderGpsDom();
                             } else {
@@ -8748,9 +8838,16 @@
                 const utcStr = hh + ':' + mm + ':' + ss + ' UTC';
 
                 const arvTotalMin = ((Math.floor(zuluSec / 60) + this.raimMinOffset) % 1440 + 1440) % 1440;
-                const arvHh = String(Math.floor(arvTotalMin / 60)).padStart(2, '0');
-                const arvMm = String(arvTotalMin % 60).padStart(2, '0');
-                const arvTimeStr = arvHh + ':' + arvMm + ' UTC';
+                const displayArvHour = (this.raimUserEditedTime && this.raimManualHour !== null)
+                    ? ((Math.round(this.raimManualHour) % 24) + 24) % 24
+                    : Math.floor(arvTotalMin / 60);
+                const displayArvMin = (this.raimUserEditedTime && this.raimManualMinute !== null)
+                    ? ((Math.round(this.raimManualMinute) % 60) + 60) % 60
+                    : (arvTotalMin % 60);
+                this._lastDisplayedArvHour = displayArvHour;
+                this._lastDisplayedArvMin = displayArvMin;
+                const arvHh = String(displayArvHour).padStart(2, '0');
+                const arvMm = String(displayArvMin).padStart(2, '0');
 
                 const baseDate = new Date(Date.UTC(zYear, zMonth - 1, zDay));
                 baseDate.setUTCDate(baseDate.getUTCDate() + this.raimDayOffset);
@@ -8848,6 +8945,7 @@
                     const f1 = (cursorOn && this.focusedField === 1) ? ' wt-selected' : '';
                     const f2 = (cursorOn && this.focusedField === 2) ? ' wt-selected' : '';
                     const f3 = (cursorOn && this.focusedField === 3) ? ' wt-selected' : '';
+                    const f4 = (cursorOn && this.focusedField === 4) ? ' wt-selected' : '';
                     let statusHtml = '';
                     if (this.raimState === 1) {
                         statusHtml = '<div class="wt-gps-raim-status" style="color:#f5d142;">Computing Availability</div>';
@@ -8863,10 +8961,10 @@
                           '<div class="wt-aux-gbox-title">RAIM Prediction</div>' +
                           '<div class="wt-aux-gbox-body">' +
                             '<div class="wt-gps-kv"><span>Waypoint</span><span class="wt-gps-edit' + f0 + '">' + (this.raimWptIdent || 'KPAE') + '</span></div>' +
-                            '<div class="wt-gps-kv"><span>ARV Time</span><span class="wt-gps-edit' + f1 + '">' + arvTimeStr + '</span></div>' +
-                            '<div class="wt-gps-kv"><span>ARV Date</span><span class="wt-gps-edit' + f2 + '">' + arvDayStr + '</span></div>' +
+                            '<div class="wt-gps-kv"><span>ARV Time</span><span class="wt-gps-time-wrap"><span class="wt-gps-edit-seg' + f1 + '">' + arvHh + '</span>:<span class="wt-gps-edit-seg' + f2 + '">' + arvMm + '</span>&nbsp;UTC</span></div>' +
+                            '<div class="wt-gps-kv"><span>ARV Date</span><span class="wt-gps-edit' + f3 + '">' + arvDayStr + '</span></div>' +
                             '<div class="wt-gps-raim-btn-wrap">' +
-                              '<div class="wt-gps-raim-btn' + f3 + '">Compute RAIM?</div>' +
+                              '<div class="wt-gps-raim-btn' + f4 + '">Compute RAIM?</div>' +
                               statusHtml +
                             '</div>' +
                           '</div>' +
@@ -16804,8 +16902,8 @@
                 installIlsNavToNavFix(binder);
                 installAvionicsFailureSystem(binder);
                 installNavComEnhancements(binder);
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 830);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 830);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 831);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 831);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

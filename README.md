@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.10` / `Build 830`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.11` / `Build 831`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.10.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.11.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -48,9 +48,14 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.10` (`Build 830`)
+## Release Notes — `v2.2.11` (`Build 831`)
 
-### What's New in `v2.2.10`
+### What's New in `v2.2.11`
+- **Authentic RAIM Prediction `HH` / `MM` Arrival Time Fields & FPL Destination Pre-Population (`Aux – GPS Status`)**:
+  - Splits **`ARV Time` (`HH:MM UTC`)** into two separate cursor-selectable fields — **Hours (`HH`, `00–23`)** and **Minutes (`MM`, `00–59`)** — matching real Garmin G1000 NXi FMS knob navigation (`Waypoint → HH → MM → ARV Date → Compute RAIM?`). Manually entered arrival times stay latched without drifting as Zulu time ticks; pressing `CLR` resets back to live FPL ETA.
+  - Pre-populates the RAIM **Waypoint** field with the active flight plan's **destination airport** (including approach-loaded FPLs, enroute-only FPLs, and active Direct-To Random plans) while computing the live arrival ETA.
+
+### Recent Fixes (`v2.2.10`)
 - **Real-World G1000 NXi Nearest Airport Filtering in CCW Waypoint Submenu**:
   - The Waypoint Selection Submenu's **`Nearest`** tab (opened by turning the small FMS knob counter-clockwise on an FPL/Direct-To waypoint field) now applies the exact same **Nearest Airport Criteria** configured on **`AUX → System Setup → Nearest Airport`** (defaults: **Hard Only** + **3,000 ft**, matching stock WT G1000 NXi `NRST Airports`).
   - Excludes **closed airports**, **heliports (`HeliportOnly`)**, and **private strips (`Private`)** at both the Coherent search level and per-facility runway check, fetches up to 200 candidates before sorting to the nearest 25, and updates dynamically whenever the pilot changes Runway Surface or Minimum Length in System Setup.
