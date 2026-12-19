@@ -28,5 +28,11 @@ jobs:
       - name: Check JavaScript syntax
         run: node --check wtg1000-nxi-enhancements/html_ui/WTG1000NxiEnhancements/wtg1000-nxi-enhancements.js
 
+      - name: Run static MSFS footgun linter
+        run: node tests/ci-lint.mjs
+
       - name: Run automated CI regression suite
         run: node tests/ci-validate.mjs
+
+      - name: Run deterministic property-based fuzz & edge-case suite
+        run: node tests/ci-fuzz.mjs

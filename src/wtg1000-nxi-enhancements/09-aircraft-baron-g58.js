@@ -9,7 +9,7 @@
             const title = String(SimVar.GetSimVarValue('TITLE', 'string') || '');
             const model = String(SimVar.GetSimVarValue('ATC MODEL', 'string') || '');
             const combined = title + ' ' + model;
-            if (!(/\bBE58\b|\bG58\b|BARON\s*G?58/i.test(combined))) return false;
+            if (!(/(?:^|[^A-Z0-9])(?:BE58|G58)(?:[^A-Z0-9]|$)|BARON\s*G?58/i.test(combined))) return false;
             const engCnt = Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number') || 0);
             if (engCnt > 0 && engCnt !== 2) return false;
             return true;
@@ -106,6 +106,8 @@
         ].join('\n');
 
         const totalFfExpr = '<Add><Simvar name="ENG FUEL FLOW GPH:1" unit="gallons per hour"/><Simvar name="ENG FUEL FLOW GPH:2" unit="gallons per hour"/></Add>';
+        const galRemExpr = '<Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>';
+        const fuelValidCond = '<And><Greater>' + totalFfExpr + '<Constant>0.2</Constant></Greater><Greater>' + galRemExpr + '<Constant>0</Constant></Greater></And>';
         const sysXml = [
             '<SystemPage>',
             manGaugeXml,
@@ -116,10 +118,10 @@
             '<Text><Left><ToFixed precision="1"><Simvar name="FUEL LEFT QUANTITY" unit="gallons"/></ToFixed></Left><Center>FUEL GAL</Center><Right><ToFixed precision="1"><Simvar name="FUEL RIGHT QUANTITY" unit="gallons"/></ToFixed></Right></Text>',
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Fuel Calc</Center><Right>-----</Right></Text>',
             '<Text><Left>FFlow GPH</Left><Right><ToFixed precision="1">' + totalFfExpr + '</ToFixed></Right></Text>',
-            '<Text><Left>Gal Rem</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/></ToFixed></Right></Text>',
+            '<Text><Left>Gal Rem</Left><Right><ToFixed precision="1">' + galRemExpr + '</ToFixed></Right></Text>',
             '<Text><Left>Gal Used</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/></ToFixed></Right></Text>',
-            '<Text><Left>Endur</Left><Right><If><Condition><Greater>' + totalFfExpr + '<Constant>0.2</Constant></Greater></Condition><Then><Add><ToFixed precision="1"><Divide><Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>' + totalFfExpr + '</Divide></ToFixed><Constant>h</Constant></Add></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
-            '<Text><Left>Range NM</Left><Right><If><Condition><Greater>' + totalFfExpr + '<Constant>0.2</Constant></Greater></Condition><Then><ToFixed precision="0"><Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide><Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>' + totalFfExpr + '</Divide></Multiply></ToFixed></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
+            '<Text><Left>Endur</Left><Right><If><Condition>' + fuelValidCond + '</Condition><Then><Add><ToFixed precision="1"><Divide>' + galRemExpr + totalFfExpr + '</Divide></ToFixed><Constant>h</Constant></Add></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
+            '<Text><Left>Range NM</Left><Right><If><Condition>' + fuelValidCond + '</Condition><Then><ToFixed precision="0"><Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + galRemExpr + totalFfExpr + '</Divide></Multiply></ToFixed></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Electrical</Center><Right>-----</Right></Text>',
             '<Text><Left><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/></ToFixed></Left><Center>ALT LOAD</Center><Right><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/></ToFixed></Right></Text>',
             '<Text><Left><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/></ToFixed></Left><Center>VOLTS</Center><Right><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/></ToFixed></Right></Text>',
@@ -178,32 +180,6 @@
         }
     }
 
-    function patchBaronG58FuelRemMenuPresets(menuSystem) {
-        if (!baronG58EisPatched || !menuSystem || typeof menuSystem.getMenu !== 'function') return;
-        try {
-            const fuelMenu = menuSystem.getMenu('fuel-rem-menu');
-            if (!fuelMenu || !fuelMenu.publisher || typeof fuelMenu.publisher.publishEvent !== 'function') return;
-            const pub = fuelMenu.publisher;
-            const setPreset = function (idx, gallons) {
-                const label = String(gallons) + ' GAL';
-                const handler = function () { pub.publishEvent('fuel_adjustment', { direction: 'set', amount: gallons }); };
-                if (typeof fuelMenu.removeItem === 'function' && typeof fuelMenu.addItem === 'function') {
-                    fuelMenu.removeItem(idx);
-                    fuelMenu.addItem(idx, label, handler);
-                } else {
-                    const item = typeof fuelMenu.getItem === 'function' ? fuelMenu.getItem(idx) : null;
-                    if (item) {
-                        if (item.label && typeof item.label.set === 'function') item.label.set(label);
-                        item.handler = handler;
-                    }
-                }
-            };
-            // Beechcraft Baron G58 usable fuel presets: 136 GAL (tabs) and 194 GAL (full usable)
-            setPreset(7, 136);
-            setPreset(8, 194);
-        } catch (e) {}
-    }
-
     // =========================================================================
     // 10b. Beechcraft Baron G58 Twin-Needle MAN / RPM Dials (Engine page)
     // =========================================================================
@@ -227,12 +203,11 @@
     const WTE_FFLOW_NUMERIC_IDS = { Piston_FuelFlow: true };
     // Fuel quantity: Garmin labels the scale "0" and ">75", clear of the L/R pointers.
     const WTE_FUEL_QTY_IDS = { Piston_FuelGauge: true };
-    // Fuel flow scale per the Garmin G58 graphic: 0-30 GPH with nine evenly spaced ticks between the
-    // end marks (every 3 GPH), no bar below the first tick, green to the ninth tick, red in the last
-    // segment. Applied only when the gauge's range is 0-30.
+    // Fuel flow scale per the Garmin G58 graphic & IO-550-C POH: 0-30 GPH with nine evenly spaced ticks
+    // (every 3 GPH), no bar below 3, green 3-27.4, red 27.4-30. Applied only when the gauge's range is 0-30.
     const WTE_BARON_FFLOW_SCALE = {
         min: 0, max: 30, graduation: 3,
-        zones: [{ color: 'green', begin: 3, end: 27 }, { color: 'red', begin: 27, end: 30 }]
+        zones: [{ color: 'green', begin: 3, end: 27.4 }, { color: 'red', begin: 27.4, end: 30 }]
     };
 
     // A constant stand-in for a CompositeLogicXMLElement (WT reads zone limits with getValueAsNumber).
@@ -461,8 +436,9 @@
 
         const colorFor = function (v) {
             // Clamp like the needle, so an overspeed past the scale end stays red (not white).
+            // Iterate in reverse to match painter's order (narrow red/yellow zones declared after a base zone win).
             const cv = Math.max(min, Math.min(max, v));
-            for (let i = 0; i < zones.length; i++) {
+            for (let i = zones.length - 1; i >= 0; i--) {
                 const z = zones[i];
                 if (cv >= z.begin && cv <= z.end) {
                     const c = String(z.color).toLowerCase();
@@ -476,22 +452,43 @@
             return decimals > 0 ? r.toFixed(decimals) : String(Math.round(r));
         };
 
-        let lastL = 0, lastR = 0, syncDeg = 0;
-        const updateSync = function () {
-            if (!syncGroup) return;
-            let target = 0;
-            if (lastL >= WTE_SYNC_MIN_RUNNING_RPM || lastR >= WTE_SYNC_MIN_RUNNING_RPM) {
-                // Left slower (L < R) -> negative -> tip deflects left, toward the slower prop.
-                target = (lastL - lastR) / WTE_SYNC_FULL_SCALE_RPM * WTE_SYNC_MAX_DEFLECTION_DEG;
-                if (target > WTE_SYNC_MAX_DEFLECTION_DEG) target = WTE_SYNC_MAX_DEFLECTION_DEG;
-                if (target < -WTE_SYNC_MAX_DEFLECTION_DEG) target = -WTE_SYNC_MAX_DEFLECTION_DEG;
+        let lastL = min, lastR = min, syncDeg = 0;
+        let hasL = false, hasR = false, syncInitialized = false;
+        let syncTimer = null;
+        const computeSyncTarget = function () {
+            if (lastL < WTE_SYNC_MIN_RUNNING_RPM && lastR < WTE_SYNC_MIN_RUNNING_RPM) return 0;
+            // Left slower (L < R) -> negative -> tip deflects left, toward the slower prop.
+            let target = (lastL - lastR) / WTE_SYNC_FULL_SCALE_RPM * WTE_SYNC_MAX_DEFLECTION_DEG;
+            if (target > WTE_SYNC_MAX_DEFLECTION_DEG) target = WTE_SYNC_MAX_DEFLECTION_DEG;
+            if (target < -WTE_SYNC_MAX_DEFLECTION_DEG) target = -WTE_SYNC_MAX_DEFLECTION_DEG;
+            return target;
+        };
+        const stepSync = function () {
+            syncTimer = null;
+            if (!syncGroup || !hasL || !hasR) return;
+            const target = computeSyncTarget();
+            if (!syncInitialized) {
+                syncInitialized = true;
+                syncDeg = target;
+            } else {
+                syncDeg += (target - syncDeg) * WTE_SYNC_SMOOTHING;
+                if (Math.abs(target - syncDeg) < 0.25) syncDeg = target;
             }
-            syncDeg += (target - syncDeg) * WTE_SYNC_SMOOTHING;
-            if (Math.abs(target - syncDeg) < 0.05) syncDeg = target;
             syncGroup.setAttribute('transform', 'rotate(' + syncDeg.toFixed(2) + ' ' + pivot.x + ' ' + pivot.y + ')');
+            if (Math.abs(target - syncDeg) >= 0.25 && typeof setTimeout === 'function' && root.isConnected !== false) {
+                syncTimer = setTimeout(stepSync, 50);
+            }
+        };
+        const updateSync = function () {
+            if (!syncGroup || !hasL || !hasR) return;
+            if (syncTimer !== null && typeof clearTimeout === 'function') {
+                clearTimeout(syncTimer);
+                syncTimer = null;
+            }
+            stepSync();
         };
         const setOne = function (needle, readout, az, v) {
-            if (typeof v !== 'number' || isNaN(v)) return;
+            if (typeof v !== 'number' || !isFinite(v)) return;
             needle.setAttribute('transform', 'rotate(' + az.toFixed(2) + ' ' + cx + ' ' + cy + ')');
             const txt = fmt(v);
             if (readout.textContent !== txt) readout.textContent = txt;
@@ -499,16 +496,28 @@
         };
 
         const api = {
-            setLeft: function (v) { lastL = v; setOne(needleL, readL, azLeft(v), v); updateSync(); },
-            setRight: function (v) { lastR = v; setOne(needleR, readR, azRight(v), v); updateSync(); },
+            setLeft: function (v) {
+                if (typeof v !== 'number' || !isFinite(v)) return;
+                lastL = v;
+                hasL = true;
+                setOne(needleL, readL, azLeft(v), v);
+                updateSync();
+            },
+            setRight: function (v) {
+                if (typeof v !== 'number' || !isFinite(v)) return;
+                lastR = v;
+                hasR = true;
+                setOne(needleR, readR, azRight(v), v);
+                updateSync();
+            },
             setAlert: function (on) {
                 const anim = on ? 'AlertBlink 1s infinite' : '';
                 readL.style.animation = anim;
                 readR.style.animation = anim;
             }
         };
-        api.setLeft(min);
-        api.setRight(min);
+        setOne(needleL, readL, azLeft(min), min);
+        setOne(needleR, readR, azRight(min), min);
         return api;
     }
 
@@ -614,11 +623,20 @@
         title.textContent = 'GPH';
         const readL = wteSvg('text', { x: 3, y: 13, fill: 'white', 'font-size': 17, 'text-anchor': 'start' }, svg);
         const readR = wteSvg('text', { x: 139, y: 13, fill: 'white', 'font-size': 17, 'text-anchor': 'end' }, svg);
-        const fmt = function (v) { return (typeof v === 'number' && !isNaN(v)) ? Math.max(0, v).toFixed(1) : ''; };
-        const l = logicHost.addLogicAsNumber(cfg.value1, function (v) { readL.textContent = fmt(v); }, 1);
-        const r = logicHost.addLogicAsNumber(cfg.value2, function (v) { readR.textContent = fmt(v); }, 1);
-        readL.textContent = fmt(l);
-        readR.textContent = fmt(r);
+        const redline = WTE_BARON_FFLOW_SCALE.zones[1].begin;
+        const paint = function (el, v) {
+            if (typeof v === 'number' && isFinite(v)) {
+                el.textContent = Math.max(0, v).toFixed(1);
+                el.setAttribute('fill', v > redline ? 'red' : 'white');
+            } else {
+                el.textContent = '';
+                el.setAttribute('fill', 'white');
+            }
+        };
+        const l = logicHost.addLogicAsNumber(cfg.value1, function (v) { paint(readL, v); }, 1);
+        const r = logicHost.addLogicAsNumber(cfg.value2, function (v) { paint(readR, v); }, 1);
+        paint(readL, l);
+        paint(readR, r);
         gaugeEl.__wteFflowDone = true;
     }
 
@@ -721,40 +739,108 @@
         return null;
     }
 
+    // Resolves the DOM containers for Engine (0), Lean (1), and System (2) EIS pages.
+    // Supports explicit .XMLLeanDisplay/.XMLSystemDisplay classes as well as WT G1000 v1's
+    // unclassed sibling <div>s rendered inside the same parent wrapper as .XMLEngineDisplay.
+    function wteFindEisPageContainers(inst, eis) {
+        const engineEl = eis && eis.querySelector('.XMLEngineDisplay');
+        if (!engineEl) return null;
+        let leanEl = eis.querySelector('.XMLLeanDisplay');
+        let sysEl = eis.querySelector('.XMLSystemDisplay');
+        const gc = inst && inst.airframeOptions && inst.airframeOptions.gaugeConfig;
+        const parent = engineEl.parentElement;
+        if (parent && parent.children && gc) {
+            let engIdx = -1;
+            for (let i = 0; i < parent.children.length; i++) {
+                if (parent.children[i] === engineEl) { engIdx = i; break; }
+            }
+            if (engIdx >= 0) {
+                let nextIdx = engIdx + 1;
+                if (gc.leanPage) {
+                    if (!leanEl && parent.children[nextIdx]) leanEl = parent.children[nextIdx];
+                    nextIdx++;
+                }
+                if (gc.systemPage) {
+                    if (!sysEl && parent.children[nextIdx]) sysEl = parent.children[nextIdx];
+                }
+            }
+        }
+        return [engineEl, leanEl || null, sysEl || null];
+    }
+
     // The PFD bundle (g1000nxipfd) renders the same EIS but does not export
     // XMLGaugeColumn, so the column dispatch can't be installed there. Instead,
-    // let WT draw the stock gauges, then insert the twin dials on the Engine
-    // page and hide the stock MAN/RPM containers (kept in place, so WT's own
-    // references stay valid). Lean/System pages are not touched.
+    // let WT draw the stock gauges, then insert our custom dials across Engine,
+    // Lean, and System pages and hide the stock MAN/RPM containers (kept in place
+    // so WT's own references stay valid).
     function wteTrySwapTwinDialsInDom(inst, targets, fflowSpecs) {
         const host = wteFindLogicHost(inst);
         const eis = document.getElementsByClassName('eis')[0];
-        const page = eis && eis.querySelector('.XMLEngineDisplay');
-        if (!host || !page) return false;
+        const pageEls = wteFindEisPageContainers(inst, eis);
+        if (!host || !pageEls || !pageEls[0]) return false;
+
+        const findStock = function (pageEl, id) {
+            if (!pageEl || !id) return null;
+            const list = pageEl.querySelectorAll('.abstract_gauge_container.' + id);
+            for (let j = 0; j < list.length; j++) {
+                if (!list[j].__wteSwapped) return list[j];
+            }
+            return null;
+        };
+
         const found = [];
         for (let i = 0; i < targets.length; i++) {
-            const id = targets[i].g.configuration.id;
-            const stock = page.querySelector('.abstract_gauge_container.' + id);
-            if (!stock) return false;
+            const t = targets[i];
+            const pIdx = typeof t.pageIdx === 'number' ? t.pageIdx : 0;
+            const pageEl = pageEls[pIdx];
+            if (!pageEl) {
+                if (pIdx === 0) return false;
+                found.push(null);
+                continue;
+            }
+            const id = t.g && t.g.configuration && t.g.configuration.id;
+            const stock = findStock(pageEl, id);
+            if (!stock) {
+                if (pIdx === 0) return false;
+                found.push(null);
+                continue;
+            }
             found.push(stock);
         }
-        const fflowFound = [];
+
         const fl = fflowSpecs || [];
+        const fflowFound = [];
         for (let i = 0; i < fl.length; i++) {
-            const el = page.querySelector('.abstract_gauge_container.' + fl[i].configuration.id);
-            if (!el) return false;
-            fflowFound.push(el);
+            const entry = fl[i];
+            const spec = entry && entry.g ? entry.g : entry;
+            const pIdx = entry && typeof entry.pageIdx === 'number' ? entry.pageIdx : 0;
+            const pageEl = pageEls[pIdx];
+            if (!pageEl) {
+                if (pIdx === 0) return false;
+                fflowFound.push(null);
+                continue;
+            }
+            const id = spec && spec.configuration && spec.configuration.id;
+            const el = id ? pageEl.querySelector('.abstract_gauge_container.' + id) : null;
+            if (!el) {
+                if (pIdx === 0) return false;
+                fflowFound.push(null);
+                continue;
+            }
+            fflowFound.push({ el: el, spec: spec });
         }
-        for (let i = 0; i < fl.length; i++) {
+
+        for (let i = 0; i < fflowFound.length; i++) {
+            if (!fflowFound[i]) continue;
             try {
-                wteDecorateGauge(fflowFound[i], fl[i], host);
+                wteDecorateGauge(fflowFound[i].el, fflowFound[i].spec, host);
             } catch (e) {
                 console.error('WTG1000NxiEnhancements: EIS gauge decoration failed, keeping stock gauge', e);
             }
         }
         for (let i = 0; i < targets.length; i++) {
             const stock = found[i];
-            if (stock.__wteSwapped) continue;
+            if (!stock || stock.__wteSwapped) continue;
             const tmp = document.createElement('div');
             try {
                 (targets[i].render || wteRenderTwinDial)(targets[i].g, host, tmp);
@@ -796,9 +882,8 @@
                 const gc = inst && inst.airframeOptions && inst.airframeOptions.gaugeConfig;
                 if (!gc) continue;
                 // Engine page, plus the Lean and System pages (which also carry the MAN/RPM gauges).
-                const targets = [];      // all pages (MFD column dispatch)
-                const engTargets = [];   // Engine page only (PFD DOM swap)
-                const fflowEng = [];     // Engine page gauges to decorate after render (PFD DOM path)
+                const targets = [];      // all pages (MFD column dispatch & PFD DOM swap)
+                const decorSpecs = [];   // gauges to decorate after render (PFD DOM path)
                 const pages = [gc.enginePage, gc.leanPage, gc.systemPage];
                 for (let p = 0; p < pages.length; p++) {
                     const page = pages[p];
@@ -814,17 +899,16 @@
                         }
                         if (cfg && WTE_FFLOW_NUMERIC_IDS[cfg.id] && cfg.value1 && cfg.value2) {
                             g.__wteFflowNumeric = true;
-                            if (p === 0) fflowEng.push(g);
+                            decorSpecs.push({ g: g, pageIdx: p });
                         }
                         if (cfg && WTE_FUEL_QTY_IDS[cfg.id]) {
                             if (wteLogicNumber(cfg.maximum, NaN) === 75) cfg.endText = '>75';
                             g.__wteFuelQty = true;
-                            if (p === 0) fflowEng.push(g);
+                            decorSpecs.push({ g: g, pageIdx: p });
                         }
                         const kind = cfg && WTE_TWIN_DIAL_IDS[cfg.id];
                         if (kind && g.gaugeType !== WTE_TWIN_DIAL_TYPE && cfg.value1 && cfg.value2) {
-                            targets.push({ g: g, kind: kind });
-                            if (p === 0) engTargets.push({ g: g, kind: kind });
+                            targets.push({ g: g, kind: kind, pageIdx: p });
                         }
                     }
                 }
@@ -838,9 +922,8 @@
                         targets[i].g.gaugeType = WTE_TWIN_DIAL_TYPE;
                     }
                 } else {
-                    // PFD (reversionary): swap in the DOM after WT renders the EIS (Engine page only;
-                    // the PFD's reversionary EIS has no Lean/System pages).
-                    if (engTargets.length > 0 || fflowEng.length > 0) wteScheduleTwinDialDomSwap(inst, engTargets, fflowEng);
+                    // PFD (reversionary): swap in the DOM after WT renders the EIS (Engine, Lean & System pages).
+                    if (targets.length > 0 || decorSpecs.length > 0) wteScheduleTwinDialDomSwap(inst, targets, decorSpecs);
                 }
                 any = true;
             }

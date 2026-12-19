@@ -1,7 +1,7 @@
-# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.8` / `Build 828`)
+# Garmin G1000 NXi Real-World Avionics Enhancements (`v2.2.12` / `Build 832`)
 
 **Standalone Community Package:** `wtg1000-nxi-enhancements`  
-**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.8.zip`  
+**Release Archive:** `1-G1000NXi-Avionics-Enhancements-v2.2.12.zip`  
 **Dependencies:** None (works standalone on every MSFS 2020 & MSFS 2024 G1000 NXi aircraft — Cessna 172S, Carenado CT182T, C208B, G36, G58, COWS DA40/DA42, DA62, SR22, FSReborn FSR500, etc.)  
 **Simulator Compatibility:** **Microsoft Flight Simulator 2020** (SU15+ / Working Title G1000 NXi v1) **and Microsoft Flight Simulator 2024** (Working Title G1000 NXi v1 & v2) — single dual-compatible package, zero Official files modified.
 
@@ -48,9 +48,30 @@ Turning the outer `ALT` knob counter-clockwise on an approach snaps the cyan Sel
 
 ---
 
-## Release Notes — `v2.2.8` (`Build 828`)
+## Release Notes — `v2.2.12` (`Build 832`)
 
-### What's New in `v2.2.8`
+### What's New in `v2.2.12`
+- **Out-of-Range Localizer / VOR CDI, Glideslope & NAV Ident Integrity Fix**:
+  - **No False Centered LOC Needle (`NavProcessor` & `NavIndicatorController`)**: Fixes the stock Working Title bug where `switchCdiSrc` / `initCdi` treated `VorToFrom.OFF (0)` as falsy and skipped publishing it — preventing a dead-centered green `LOC1` bar + `TO` flag from displaying when switching `GPS → NAV1` outside localizer range (also fixes `obs === 0°` being skipped).
+  - **Accurate Per-Radio NAV Ident Display (`NavCom`)**: Fixes the stock `NavComPublisher` bug that dropped the radio index on `set_signal_strength`, preventing an active NAV2 station (e.g. `SEA`) from un-hiding a stale out-of-range NAV1 localizer ident (e.g. `IPWT`).
+  - **Live `NO GS` Flag & Clean Re-Acquisition**: Fixes stock `onLocalizerCourse` and `onGlideslopeDeviation` never publishing `{ isValid: false }` when signal drops out of range (replacing the frozen green glideslope diamond with **`NO GS`**), and ensures both live signal loss and live re-acquisition cleanly hide/restore the CDI needle, ident, and glideslope diamond across stock WT G1000 and 3rd-party G1000 aircraft (e.g. Carenado CT182T).
+
+### Recent Fixes (`v2.2.11`)
+- **Authentic RAIM Prediction `HH` / `MM` Arrival Time Fields & FPL Destination Pre-Population (`Aux – GPS Status`)**:
+  - Splits **`ARV Time` (`HH:MM UTC`)** into two separate cursor-selectable fields — **Hours (`HH`, `00–23`)** and **Minutes (`MM`, `00–59`)** — matching real Garmin G1000 NXi FMS knob navigation (`Waypoint → HH → MM → ARV Date → Compute RAIM?`). Manually entered arrival times stay latched without drifting as Zulu time ticks; pressing `CLR` resets back to live FPL ETA.
+  - Pre-populates the RAIM **Waypoint** field with the active flight plan's **destination airport** (including approach-loaded FPLs, enroute-only FPLs, and active Direct-To Random plans) while computing the live arrival ETA.
+
+### Recent Fixes (`v2.2.10`)
+- **Real-World G1000 NXi Nearest Airport Filtering in CCW Waypoint Submenu**:
+  - The Waypoint Selection Submenu's **`Nearest`** tab (opened by turning the small FMS knob counter-clockwise on an FPL/Direct-To waypoint field) now applies the exact same **Nearest Airport Criteria** configured on **`AUX → System Setup → Nearest Airport`** (defaults: **Hard Only** + **3,000 ft**, matching stock WT G1000 NXi `NRST Airports`).
+  - Excludes **closed airports**, **heliports (`HeliportOnly`)**, and **private strips (`Private`)** at both the Coherent search level and per-facility runway check, fetches up to 200 candidates before sorting to the nearest 25, and updates dynamically whenever the pilot changes Runway Surface or Minimum Length in System Setup.
+
+### Recent Fixes (`v2.2.9`)
+- **ALT Outer Knob & MFD Map Zoom Stability**: Approach stepdowns and BARO/RA minimums now act as stops **only when scrolling DOWN**; scrolling **UP** skips approach stops and snaps cleanly to 1,000-ft multiples off stepdowns/MDA while preserving non-stepdown 100-ft offsets (`2500 → 3500`), excluding missed-approach climb altitudes, and respecting deleted pre-FAF constraints. Fixed the `window.garminsdk` flight-plan focus guard so loading approaches, Wide FPL, and custom pages never clobber the pilot's MFD map range.
+- **Deep Stock G1000 / GFC 700 AFCS & Altitude Alerter Fixes**: Restored `G1000Autopilot` NAV/APR mode updates (`L:WTAP_Garmin_Nav_Mode_On`), ensured **TO/GA** clears armed lateral/vertical/approach modes while preserving ALTS, guarded `APAltCapDirector` against capturing while moving away and aborted capture on Selected Alt changes, fixed `AltitudeAlertController` post-takeoff auto-arm & hand-flying ±200 ft deviation alerts, fixed Runway 36 (`000°` / `0` rad) localizer activation across MSFS 2020 & 2024, defaulted `APVSDirector` to 100 FPM, and preserved the minus sign on `-1..-99 ft` selected altitudes.
+- **Bonanza G36 EIS (PR #12 — thanks `@cessnadav-lab`!) & Aircraft EIS Polish**: Added G36 Lean & System pages, fuel-flow leaning pointer with Cruise Climb hysteresis fix, Baron G58 painter's-order color zones & `NaN` resilience, CT182T exact-ID gauge replacement, COM status gating/deduplication, and CI static linting + property-based fuzz testing (`tests/ci-lint.mjs`, `tests/ci-fuzz.mjs`).
+
+### Recent Fixes (`v2.2.8`)
 - **Authentic Garmin Beechcraft Baron G58 EIS Dials & Gauge Polish (PRs #10 & #11 — thanks `@cessnadav-lab`!)**:
   - **Split Twin-Needle `MAN` & `RPM` Dials**: Replaces the stock vertical bars on the Baron G58 `Engine`, `Lean`, and `System` pages (and PFD Reversionary mode) with Garmin's split twin-needle SVG dials (left engine sweeps left half, right engine mirrors right half), authentic non-linear Baron G58 RPM scale (`0, 1700–3000`, green `2000–2700`, red `2700–3000`), and a smoothed **propeller sync arrow** deflecting toward the slower prop.
   - **`FFLOW` Gauge & Numeric Readouts**: Uses Garmin's `0–30 GPH` scale (3-GPH ticks, green `3–27`, red `27–30`), `"FFLOW"` over `"GPH"` layout, and live 1-decimal L/R numeric fuel-flow readouts.
