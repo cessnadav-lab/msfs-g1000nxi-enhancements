@@ -711,6 +711,52 @@ test('audit_v229_deep_fixes_regression_guard', () => {
   simvars['ATC TYPE'] = 'CESSNA';
 });
 
+test('nearest_airport_submenu_criteria_filtering', () => {
+  const subH = sandbox.__WTG1000_SUBMENU_HELPER__;
+  assert.ok(subH && typeof subH.matchesNearestAirportCriteria === 'function', '__WTG1000_SUBMENU_HELPER__ must be exposed');
+
+  // 1) Default criteria match real G1000 NXi / stock WT G1000: Hard Only (2) + 3,000 ft
+  const def = subH.getNearestAirportCriteria();
+  assert.equal(def.minLengthFt, 3000, 'Default nearest airport min length must be 3000 ft');
+  assert.equal(def.surfaceTypes, 2, 'Default nearest airport surface mask must be Hard Only (2)');
+
+  // 2) Coherent session filters must exclude Closed, HeliportOnly (16), and Private (32)
+  let capturedClassMask = null;
+  let capturedShowClosed = null;
+  let capturedExtMinM = null;
+  subH.applyAirportSessionFilters({
+    setAirportFilter(showClosed, classMask) { capturedShowClosed = showClosed; capturedClassMask = classMask; },
+    setExtendedAirportFilters(_s, _a, _t, minM) { capturedExtMinM = minM; }
+  });
+  assert.equal(capturedShowClosed, false, 'Closed airports must be excluded');
+  assert.equal(capturedClassMask & 16, 0, 'HeliportOnly (16) must NOT be in airport classMask');
+  assert.equal(capturedClassMask & 32, 0, 'Private (32) must NOT be in airport classMask');
+  assert.equal(capturedClassMask, 2 | 4 | 8, 'classMask must match stock WT G1000 HardSurface|SoftSurface|AllWater');
+  assert.ok(capturedExtMinM >= 910 && capturedExtMinM <= 915, `Expected ~913m min runway length for 3000ft, got ${capturedExtMinM}`);
+
+  // 3) Per-facility criteria filtering (default Hard Only + 3000 ft)
+  const kpae = { icao: 'A      KPAE', airportClass: 1, runways: [{ length: 2746, surface: 4 }] }; // 9010 ft Asphalt
+  const shortHard = { icao: 'A      W10', airportClass: 1, runways: [{ length: 700, surface: 4 }] }; // 2296 ft Asphalt
+  const grassLong = { icao: 'A      GRS1', airportClass: 2, runways: [{ length: 1200, surface: 1 }] }; // 3937 ft Grass
+  const seaplane = { icao: 'A      W55', airportClass: 3, runways: [{ length: 1500, surface: 2 }] }; // 4921 ft Water
+  const heliport = { icao: 'A      WA01', airportClass: 4, runways: [] }; // HeliportOnly
+  const privStrip = { icao: 'A      2WA1', airportClass: 5, runways: [{ length: 1500, surface: 4 }] }; // Private
+
+  assert.equal(subH.matchesNearestAirportCriteria(kpae), true, 'KPAE (9010 ft asphalt) must pass default criteria');
+  assert.equal(subH.matchesNearestAirportCriteria(shortHard), false, '2296 ft paved strip must be filtered out under 3000 ft default');
+  assert.equal(subH.matchesNearestAirportCriteria(grassLong), false, 'Grass strip must be filtered out under Hard Only default');
+  assert.equal(subH.matchesNearestAirportCriteria(seaplane), false, 'Seaplane base must be filtered out under Hard Only default');
+  assert.equal(subH.matchesNearestAirportCriteria(heliport), false, 'Heliport must ALWAYS be filtered out');
+  assert.equal(subH.matchesNearestAirportCriteria(privStrip), false, 'Private strip must ALWAYS be filtered out');
+
+  // 4) Custom AUX -> System Setup criteria (e.g. Hard/Soft + 2000 ft or Water + 0 ft)
+  assert.equal(subH.matchesNearestAirportCriteria(shortHard, { minLengthFt: 2000, surfaceTypes: 2 }), true, '2296 ft paved passes 2000 ft Hard Only');
+  assert.equal(subH.matchesNearestAirportCriteria(grassLong, { minLengthFt: 3000, surfaceTypes: 2 | 4 }), true, '3937 ft grass passes 3000 ft Hard/Soft');
+  assert.equal(subH.matchesNearestAirportCriteria(seaplane, { minLengthFt: 0, surfaceTypes: 8 }), true, 'Seaplane base passes Water criteria');
+  assert.equal(subH.matchesNearestAirportCriteria(heliport, { minLengthFt: 0, surfaceTypes: 2 | 4 | 8 }), false, 'Heliport rejected even under Any + 0 ft');
+  assert.equal(subH.matchesNearestAirportCriteria(privStrip, { minLengthFt: 0, surfaceTypes: 2 | 4 | 8 }), false, 'Private strip rejected even under Any + 0 ft');
+});
+
 if (process.exitCode) {
   console.error('CI VALIDATION FAILED');
   process.exit(process.exitCode);

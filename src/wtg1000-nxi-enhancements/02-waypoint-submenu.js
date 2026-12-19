@@ -379,6 +379,208 @@
         return FST.Airport !== undefined ? FST.Airport : 1;
     }
 
+    // Real Garmin G1000 NXi Nearest Airport Criteria (AUX -> System Setup -> Nearest Airport):
+    // Defaults match stock WT G1000 NXi (MFD.js / PFD.js / garminsdk.js): Hard Only + 3,000 ft,
+    // excluding Closed, HeliportOnly, and Private airports.
+    const DEFAULT_NEAREST_APT_MIN_LENGTH_FT = 3000;
+    let nearestAptCriteriaBound = false;
+    let nearestAptMinLengthFt = DEFAULT_NEAREST_APT_MIN_LENGTH_FT;
+    let nearestAptSurfaceTypes = (sdk.RunwaySurfaceCategory && sdk.RunwaySurfaceCategory.Hard !== undefined)
+        ? sdk.RunwaySurfaceCategory.Hard
+        : 2;
+
+    function getDefaultNearestAptSurfaceMask() {
+        return (sdk.RunwaySurfaceCategory && sdk.RunwaySurfaceCategory.Hard !== undefined)
+            ? sdk.RunwaySurfaceCategory.Hard
+            : 2;
+    }
+
+    function invalidateNearestAirportCacheAndRefresh() {
+        const FST = sdk.FacilitySearchType || {};
+        const aptType = FST.Airport !== undefined ? FST.Airport : 1;
+        const entry = nearestSessions.get(aptType);
+        if (entry) {
+            entry.knownIcaos.clear();
+            entry.sortedItems = [];
+            entry.lastRefreshMs = 0;
+            if (entry.sessionPromise) {
+                entry.sessionPromise.then(function (session) {
+                    if (session) {
+                        applyAirportSessionFilters(session);
+                    }
+                }).catch(function () {});
+            }
+        }
+        if (activeSubmenuState.isOpen && activeSubmenuState.tabIndex === 1 && activeSubmenuState.wptInput) {
+            const filter = getInputSearchFilter(activeSubmenuState.wptInput);
+            if (getNearestSearchTypeForFilter(filter) === aptType) {
+                refreshNearestForType(aptType, activeSubmenuState.wptInput, true, function () {
+                    if (activeSubmenuState.isOpen && activeSubmenuState.tabIndex === 1) {
+                        populateSubmenuItems(true);
+                    }
+                });
+            }
+        }
+    }
+
+    function initNearestAirportCriteriaWatcher() {
+        if (nearestAptCriteriaBound || !submenuBus) {
+            return;
+        }
+        try {
+            const mfdMod = window.g1000nximfd;
+            const pfdMod = window.g1000nxipfd;
+            const garmin = window.garminsdk;
+            let mgr = null;
+            let lenKey = 'runwayLength';
+            let surfKey = 'surfaceTypes';
+
+            if (mfdMod && mfdMod.NearestAirportSearchSettings && typeof mfdMod.NearestAirportSearchSettings.getManager === 'function') {
+                mgr = mfdMod.NearestAirportSearchSettings.getManager(submenuBus);
+            } else if (pfdMod && pfdMod.NearestAirportSearchSettings && typeof pfdMod.NearestAirportSearchSettings.getManager === 'function') {
+                mgr = pfdMod.NearestAirportSearchSettings.getManager(submenuBus);
+            } else if (garmin && garmin.NearestAirportUserSettings && typeof garmin.NearestAirportUserSettings.getManager === 'function') {
+                mgr = garmin.NearestAirportUserSettings.getManager(submenuBus);
+                lenKey = 'nearestAptRunwayLength';
+                surfKey = 'nearestAptRunwaySurfaceTypes';
+            }
+            if (!mgr || typeof mgr.getSetting !== 'function') {
+                return;
+            }
+            nearestAptCriteriaBound = true;
+            const lenSetting = mgr.getSetting(lenKey);
+            const surfSetting = mgr.getSetting(surfKey);
+            if (lenSetting && typeof lenSetting.sub === 'function') {
+                lenSetting.sub(function (v) {
+                    const num = Number(v);
+                    const nextLen = (isFinite(num) && num >= 0) ? num : DEFAULT_NEAREST_APT_MIN_LENGTH_FT;
+                    if (nextLen !== nearestAptMinLengthFt) {
+                        nearestAptMinLengthFt = nextLen;
+                        invalidateNearestAirportCacheAndRefresh();
+                    }
+                }, true);
+            }
+            if (surfSetting && typeof surfSetting.sub === 'function') {
+                surfSetting.sub(function (v) {
+                    const num = Number(v);
+                    const nextSurf = (isFinite(num) && num > 0) ? num : getDefaultNearestAptSurfaceMask();
+                    if (nextSurf !== nearestAptSurfaceTypes) {
+                        nearestAptSurfaceTypes = nextSurf;
+                        invalidateNearestAirportCacheAndRefresh();
+                    }
+                }, true);
+            }
+        } catch (e) {}
+    }
+
+    function getNearestAirportCriteria() {
+        if (!nearestAptCriteriaBound && submenuBus) {
+            initNearestAirportCriteriaWatcher();
+        }
+        return {
+            minLengthFt: nearestAptMinLengthFt,
+            surfaceTypes: nearestAptSurfaceTypes
+        };
+    }
+
+    function applyAirportSessionFilters(session) {
+        if (!session) {
+            return;
+        }
+        const criteria = getNearestAirportCriteria();
+        if (typeof session.setAirportFilter === 'function') {
+            // Match stock WT G1000 NXi (PFD.js / MFD.js): exclude closed airports, HeliportOnly, and Private
+            const ACM = sdk.AirportClassMask || {};
+            const mask = (ACM.HardSurface || 2)
+                | (ACM.SoftSurface || 4)
+                | (ACM.AllWater || 8);
+            try {
+                session.setAirportFilter(false, mask);
+            } catch (e) {}
+        }
+        if (typeof session.setExtendedAirportFilters === 'function') {
+            // Pre-filter short runways natively in Coherent (1m cushion for ft->m rounding; exact check follows in JS)
+            const minLenM = Math.max(0, Math.floor(criteria.minLengthFt * 0.3048) - 1);
+            try {
+                session.setExtendedAirportFilters(2147483647, 2147483647, 3, minLenM);
+            } catch (e) {}
+        }
+    }
+
+    function classifyRunwaySurfaceCategoryFallback(runway) {
+        if (!runway) {
+            return 1; // Unknown
+        }
+        if (sdk.RunwayUtils && typeof sdk.RunwayUtils.getSurfaceCategory === 'function') {
+            return sdk.RunwayUtils.getSurfaceCategory(runway);
+        }
+        const RSC = sdk.RunwaySurfaceCategory || { Unknown: 1, Hard: 2, Soft: 4, Water: 8 };
+        const RST = sdk.RunwaySurfaceType || {};
+        const s = runway.surface;
+        // Concrete=0, Asphalt=4, Bituminous=16, Brick=17, Macadam=18, Planks=19, SteelMats=21, Tarmac=23, Paint=26
+        if (s === (RST.Concrete !== undefined ? RST.Concrete : 0)
+            || s === (RST.Asphalt !== undefined ? RST.Asphalt : 4)
+            || s === (RST.Bituminous !== undefined ? RST.Bituminous : 16)
+            || s === (RST.Brick !== undefined ? RST.Brick : 17)
+            || s === (RST.Macadam !== undefined ? RST.Macadam : 18)
+            || s === (RST.SteelMats !== undefined ? RST.SteelMats : 21)
+            || s === (RST.Tarmac !== undefined ? RST.Tarmac : 23)) {
+            return RSC.Hard !== undefined ? RSC.Hard : 2;
+        }
+        if (s === (RST.WaterFSX !== undefined ? RST.WaterFSX : 2)
+            || s === (RST.Water !== undefined ? RST.Water : 24)) {
+            return RSC.Water !== undefined ? RSC.Water : 8;
+        }
+        if (typeof s === 'number') {
+            return RSC.Soft !== undefined ? RSC.Soft : 4;
+        }
+        return RSC.Unknown !== undefined ? RSC.Unknown : 1;
+    }
+
+    function matchesNearestAirportCriteria(fac, explicitCriteria) {
+        if (!fac) {
+            return false;
+        }
+        const AC = sdk.AirportClass || {};
+        if (typeof fac.airportClass === 'number') {
+            const heliClass = AC.HeliportOnly !== undefined ? AC.HeliportOnly : 4;
+            const privClass = AC.Private !== undefined ? AC.Private : 5;
+            if (fac.airportClass === heliClass || fac.airportClass === privClass) {
+                return false;
+            }
+        }
+        if (!Array.isArray(fac.runways) || fac.runways.length === 0) {
+            return false;
+        }
+        const criteria = explicitCriteria || getNearestAirportCriteria();
+        const minLenFt = (typeof criteria.minLengthFt === 'number' && isFinite(criteria.minLengthFt) && criteria.minLengthFt >= 0)
+            ? criteria.minLengthFt
+            : DEFAULT_NEAREST_APT_MIN_LENGTH_FT;
+        const surfMask = (typeof criteria.surfaceTypes === 'number' && isFinite(criteria.surfaceTypes) && criteria.surfaceTypes > 0)
+            ? criteria.surfaceTypes
+            : getDefaultNearestAptSurfaceMask();
+
+        if (sdk.AirportUtils && typeof sdk.AirportUtils.hasMatchingRunway === 'function') {
+            try {
+                return Boolean(sdk.AirportUtils.hasMatchingRunway(fac, minLenFt, surfMask));
+            } catch (e) {}
+        }
+        const minLenMeters = minLenFt * 0.3048 - 0.01;
+        for (let i = 0; i < fac.runways.length; i++) {
+            const rw = fac.runways[i];
+            if (!rw || typeof rw.length !== 'number' || !isFinite(rw.length)) {
+                continue;
+            }
+            if (rw.length >= minLenMeters) {
+                const cat = classifyRunwaySurfaceCategoryFallback(rw);
+                if ((cat & surfMask) !== 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     function refreshNearestForType(searchType, wptInput, force, onUpdated) {
         const facLoader = getFacilityLoader(wptInput);
         if (!facLoader || typeof facLoader.startNearestSearchSession !== 'function') {
@@ -389,9 +591,12 @@
             return;
         }
 
+        const FST = sdk.FacilitySearchType || {};
+        const isAirportSearch = searchType === (FST.Airport !== undefined ? FST.Airport : 1);
+        const criteriaSnapshot = isAirportSearch ? getNearestAirportCriteria() : null;
+
         let entry = nearestSessions.get(searchType);
         if (!entry) {
-            const FST = sdk.FacilitySearchType || {};
             entry = {
                 sessionPromise: null,
                 knownIcaos: new Set(),
@@ -409,16 +614,8 @@
                     }
                     return null;
                 }
-                if (searchType === (FST.Airport !== undefined ? FST.Airport : 1) && typeof session.setAirportFilter === 'function') {
-                    const ACM = sdk.AirportClassMask || {};
-                    const mask = (ACM.HardSurface || 2)
-                        | (ACM.SoftSurface || 4)
-                        | (ACM.AllWater || 8)
-                        | (ACM.HeliportOnly || 16)
-                        | (ACM.Private || 32);
-                    try {
-                        session.setAirportFilter(false, mask);
-                    } catch (e) {}
+                if (isAirportSearch) {
+                    applyAirportSessionFilters(session);
                 }
                 return session;
             }).catch(function () {
@@ -464,7 +661,8 @@
                 flushCallbacks();
                 return;
             }
-            return Promise.resolve(session.searchNearest(pos.lat, pos.lon, NEAREST_RADIUS_METERS, 60)).then(function (diff) {
+            const maxFetch = isAirportSearch ? 200 : 60;
+            return Promise.resolve(session.searchNearest(pos.lat, pos.lon, NEAREST_RADIUS_METERS, maxFetch)).then(function (diff) {
                 if (diff) {
                     if (Array.isArray(diff.added)) {
                         for (let i = 0; i < diff.added.length; i++) {
@@ -484,6 +682,9 @@
                 return Promise.all(icaoList.map(function (icao) {
                     return Promise.resolve(facLoader.getFacility(sdk.ICAO.getFacilityType(icao), icao)).then(function (fac) {
                         if (!fac || typeof fac.lat !== 'number' || typeof fac.lon !== 'number') {
+                            return null;
+                        }
+                        if (isAirportSearch && !matchesNearestAirportCriteria(fac, criteriaSnapshot)) {
                             return null;
                         }
                         return {
@@ -1748,6 +1949,13 @@
         loadRecentFromStorage();
         publishSubmenuDiagnostics();
         safeSetSimVar('L:CT182T_WPT_SUB_READY', 'Number', 1);
+        try {
+            window.__WTG1000_SUBMENU_HELPER__ = {
+                getNearestAirportCriteria: getNearestAirportCriteria,
+                matchesNearestAirportCriteria: matchesNearestAirportCriteria,
+                applyAirportSessionFilters: applyAirportSessionFilters
+            };
+        } catch (e) {}
 
         if (!binder) {
             return;
@@ -1760,6 +1968,7 @@
         }
         if (binder.bus && !submenuBus) {
             submenuBus = binder.bus;
+            initNearestAirportCriteriaWatcher();
             try {
                 const sub = submenuBus.getSubscriber();
                 sub.on('gps-position').atFrequency(0.2).handle(function (pos) {

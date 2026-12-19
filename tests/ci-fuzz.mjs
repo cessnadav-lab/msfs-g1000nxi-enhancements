@@ -1221,6 +1221,48 @@ suite('fuzz_baron_twin_dial_and_prop_sync_200_trials', () => {
   return checks;
 });
 
+// =========================================================================
+// 11. Nearest Airport Submenu Criteria Fuzzer (300 trials)
+// =========================================================================
+suite('fuzz_nearest_airport_criteria_300_trials', () => {
+  const rng = makeRng(SEED ^ 0xA140011);
+  const env = createSandbox({ context: 'MFD' });
+  const { sandbox } = env;
+  const subH = sandbox.__WTG1000_SUBMENU_HELPER__;
+  assert.ok(subH && typeof subH.matchesNearestAirportCriteria === 'function', '__WTG1000_SUBMENU_HELPER__ must be exposed');
+
+  const surfaceOptions = [2, 2 | 4, 8, 2 | 4 | 8]; // Hard Only, Hard/Soft, Water, Any
+  const hardSurfaces = [0, 4, 16, 17, 18, 21, 23];
+  const softSurfaces = [1, 3, 5, 6, 7, 8, 9, 12, 13];
+  const waterSurfaces = [2, 24];
+  let checks = 0;
+
+  for (let i = 0; i < 300; i++) {
+    const minLenFt = rng.pick([0, 1000, 1500, 2000, 3000, 3000, 5000, 8000]);
+    const surfMask = rng.pick(surfaceOptions);
+    const airportClass = rng.pick([1, 1, 2, 3, 4, 5]); // 4=HeliportOnly, 5=Private
+    const nRwys = airportClass === 4 ? 0 : rng.int(0, 3);
+    const runways = [];
+    for (let r = 0; r < nRwys; r++) {
+      const catPick = rng.pick(['hard', 'soft', 'water']);
+      const surf = catPick === 'hard' ? rng.pick(hardSurfaces) : (catPick === 'water' ? rng.pick(waterSurfaces) : rng.pick(softSurfaces));
+      const lenFt = rng.int(400, 10000);
+      runways.push({ length: lenFt * 0.3048, surface: surf, _cat: catPick === 'hard' ? 2 : (catPick === 'water' ? 8 : 4), _lenFt: lenFt });
+    }
+    const fac = { icao: `A      T${String(i).padStart(3, '0')}`, airportClass, runways };
+    const got = subH.matchesNearestAirportCriteria(fac, { minLengthFt: minLenFt, surfaceTypes: surfMask });
+
+    if (airportClass === 4 || airportClass === 5 || runways.length === 0) {
+      assert.equal(got, false, `Trial ${i}: Heliport/Private/0-runway airport (class=${airportClass}) must ALWAYS be filtered out`);
+    } else {
+      const expected = runways.some(rw => rw._lenFt >= minLenFt - 0.05 && (rw._cat & surfMask) !== 0);
+      assert.equal(got, expected, `Trial ${i}: minLen=${minLenFt} surfMask=${surfMask} got=${got} expected=${expected}`);
+    }
+    checks++;
+  }
+  return checks;
+});
+
 if (process.exitCode) {
   console.error(`\nFUZZ SUITE FAILED (seed=${SEED})`);
   process.exit(process.exitCode);

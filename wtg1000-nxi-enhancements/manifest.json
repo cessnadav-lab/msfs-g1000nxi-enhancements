@@ -4,14 +4,14 @@
     "title": "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer": "Garmin / Working Title",
     "creator": "Community Real-World IFR Enhancement",
-    "package_version": "2.2.9",
+    "package_version": "2.2.10",
     "minimum_game_version": "1.36.2",
     "release_notes": {
         "neutral": {
-            "LastUpdate": "v2.2.9 (Build 829): Adds Bonanza G36 EIS improvements (PR #12 by cessnadav-lab), fixes outer ALT knob (down-only descent/minimums stops, 100-ft offset preservation, RA/metric/MSFS 2024 stops), fixes MFD map zoom reset/clobbering across approach load/FPL/Wide mode/custom list pages, patches stock G1000/GFC 700 AFCS & Altitude Alerter bugs (APR/NAV mode reconciliation, ALTS direction & capture-abort, TO/GA disarm, VNV button sync, 000-deg LOC, VS 100-fpm rounding), and fixes FMS/Waypoint Submenu, Wide FPL, COM, Failures/Reversionary, and Baron G58/Bonanza G36/CT182T EIS audit issues.",
+            "LastUpdate": "v2.2.10 (Build 830): Applies real-world G1000 NXi Nearest Airport Criteria (AUX -> System Setup: Hard Only + 3,000 ft default, excluding Closed, HeliportOnly, and Private airports) to the CCW FMS-knob Waypoint Selection Submenu Nearest tab with live criteria sync, and adds automated CI linting + property-based fuzz testing.",
             "OlderHistory": ""
         }
     },
     "package_order_hint": "NONE",
-    "total_package_size": "00000000000000916514"
+    "total_package_size": "00000000000000926291"
 }
