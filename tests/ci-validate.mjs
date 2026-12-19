@@ -467,6 +467,250 @@ test('issues_4_6_8_com_tx_facility_label_and_no_double_highlight_css', () => {
   assert.equal(/\.highlight-select[^{]*\{[^}]*background-color\s*:\s*cyan/i.test(allCss), false);
 });
 
+test('alt_outer_knob_approach_stops_down_only_and_1000s_up', () => {
+  // Attach mock active approach on document.querySelector('wtg1000-mfd')
+  const ftToM = (ft) => ft / 3.280839895;
+  const apprSeg = {
+    segmentType: sandbox.msfssdk.FlightPlanSegmentType.Approach,
+    legs: [
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(2600) }, flags: 0, name: 'IAF01' },
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(2300) }, flags: 0, name: 'IF001' },
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(1800) }, flags: 0, name: 'FAF01' },
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(1140) }, flags: 0, name: 'SDN01' },
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(3000) }, flags: 2, name: 'MAPR1' }
+    ]
+  };
+  const mockFms = {
+    approachDetails: { isLoaded: true, isActive: true },
+    hasPrimaryFlightPlan: () => true,
+    getPrimaryFlightPlan: () => ({
+      activeLateralLeg: 0,
+      length: 5,
+      segmentsOfType: (t) => (t === sandbox.msfssdk.FlightPlanSegmentType.Approach ? [apprSeg] : [])
+    })
+  };
+  const origQs = sandbox.document.querySelector;
+  sandbox.document.querySelector = (sel) => (sel === 'wtg1000-mfd' ? { fms: mockFms } : origQs(sel));
+  try {
+    const mgr = new MockAltitudeSelectManager();
+    mgr.minValue = -1000;
+    mgr.maxValue = 50000;
+    mgr.incrSmall = 100;
+    mgr.incrLarge = 1000;
+    mgr.lockAltToStepOnIncr = true;
+    mgr.altitudeHoldSlotSimVar = 'AUTOPILOT ALTITUDE LOCK VAR:1';
+    mgr.isInitialized = true;
+    mgr.stops = { length: 0, peek: () => undefined };
+
+    simvars['L:WT_MINIMUMS_MODE'] = 1; // BARO
+    simvars['DECISION ALTITUDE MSL'] = 780;
+
+    // Scrolling DOWN (CCW) on outer knob snaps to approach stepdowns, 1000s, and BARO minimums
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 4000;
+    const ccw = [];
+    for (let i = 0; i < 9; i++) {
+      mgr.changeSelectedAltitude(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], -1, true);
+      ccw.push(simvars['AUTOPILOT ALTITUDE LOCK VAR:1']);
+    }
+    assert.deepEqual(ccw, [3000, 2600, 2300, 2000, 1800, 1140, 1000, 780, 0]);
+
+    // Scrolling UP (CW) on outer knob from 780 MDA skips all approach stops and snaps cleanly to 1000s
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 780;
+    const cwFromMin = [];
+    for (let i = 0; i < 4; i++) {
+      mgr.changeSelectedAltitude(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 1, true);
+      cwFromMin.push(simvars['AUTOPILOT ALTITUDE LOCK VAR:1']);
+    }
+    assert.deepEqual(cwFromMin, [1000, 2000, 3000, 4000]);
+
+    // Scrolling UP (CW) on outer knob from a non-1000 approach stepdown (2300) snaps to 3000 -> 4000
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 2300;
+    const cwFromStep = [];
+    for (let i = 0; i < 2; i++) {
+      mgr.changeSelectedAltitude(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 1, true);
+      cwFromStep.push(simvars['AUTOPILOT ALTITUDE LOCK VAR:1']);
+    }
+    assert.deepEqual(cwFromStep, [3000, 4000]);
+
+    // Inner (100-ft) knob still stops at BARO minimums in BOTH directions (700 -> 780 -> 800)
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 700;
+    mgr.changeSelectedAltitude(700, 1, false);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 780);
+    mgr.changeSelectedAltitude(780, 1, false);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 800);
+  } finally {
+    sandbox.document.querySelector = origQs;
+    simvars['L:WT_MINIMUMS_MODE'] = 0;
+    simvars['DECISION ALTITUDE MSL'] = 0;
+  }
+});
+
+test('map_zoom_focus_guard_prevents_mfd_range_clobber', () => {
+  const guard = sandbox.__WTG1000_MAP_ZOOM_GUARD__;
+  assert.ok(guard && typeof guard.installMapRangeFocusGuard === 'function', '__WTG1000_MAP_ZOOM_GUARD__ must be exposed');
+
+  const userSetting = { value: 12 }; // e.g. NavMap zoomed to 10 NM
+  let localRange = 12;
+
+  class MockMapRangeController {
+    setRangeIndex(index, bypassUserSetting = false) {
+      if (!bypassUserSetting) userSetting.value = index;
+      localRange = index;
+      return index;
+    }
+  }
+  class MockMapFlightPlanFocusRTRController {
+    constructor(rangeCtrl) {
+      this._active = false;
+      this.isFocusActive = { get: () => this._active };
+      this.isRangeTargetUpdatePending = false;
+      this.context = { getController: () => rangeCtrl };
+    }
+    onIsFocusActiveChanged() {}
+    onMapProjectionChanged() { this.isRangeTargetUpdatePending = true; }
+    onBeforeUpdated() {
+      if (!this.isRangeTargetUpdatePending) return;
+      this.updateRangeTargetFromFocus();
+      this.isRangeTargetUpdatePending = false;
+    }
+    updateRangeTargetFromFocus() {
+      // Stock garminsdk.js omits bypassUserSetting = true!
+      this.context.getController('range').setRangeIndex(19);
+    }
+  }
+
+  // Use real MSFS global `window.garminsdk` (not msfsGarminsdk!) so CI catches global-name mismatches
+  sandbox.garminsdk = Object.assign(sandbox.garminsdk || {}, {
+    GarminMapKeys: { Range: 'range' },
+    MapRangeController: MockMapRangeController,
+    MapFlightPlanFocusRTRController: MockMapFlightPlanFocusRTRController
+  });
+
+  assert.equal(guard.installMapRangeFocusGuard(), true);
+
+  const rangeCtrl = new MockMapRangeController();
+  const focusCtrl = new MockMapFlightPlanFocusRTRController(rangeCtrl);
+
+  // 1) Projection change while unfocused must NOT schedule or run auto-zoom
+  focusCtrl.onMapProjectionChanged(null, 1);
+  assert.equal(focusCtrl.isRangeTargetUpdatePending, false);
+  focusCtrl.onBeforeUpdated();
+  assert.equal(userSetting.value, 12, 'NavMap range setting must stay untouched when unfocused');
+
+  // 2) Pending update cleared when focus deactivates (prevents race on FPLPage close / CRSR off)
+  focusCtrl._active = true;
+  focusCtrl.isRangeTargetUpdatePending = true;
+  focusCtrl._active = false;
+  focusCtrl.onIsFocusActiveChanged(false);
+  assert.equal(focusCtrl.isRangeTargetUpdatePending, false);
+  focusCtrl.onBeforeUpdated();
+  assert.equal(userSetting.value, 12, 'Deactivated focus must never clobber NavMap range setting');
+
+  // 3) Active focus auto-zoom updates local FPL map range WITHOUT overwriting mapMfdRangeIndex user setting
+  focusCtrl._active = true;
+  focusCtrl.isRangeTargetUpdatePending = true;
+  focusCtrl.onBeforeUpdated();
+  assert.equal(localRange, 19, 'Local FPL focus map still auto-zooms when active');
+  assert.equal(userSetting.value, 12, 'Global mapMfdRangeIndex user setting must remain 12');
+
+  // 4) Manual user zoom (outside focus auto-range) still updates mapMfdRangeIndex normally
+  rangeCtrl.setRangeIndex(10);
+  assert.equal(userSetting.value, 10);
+});
+
+test('audit_v229_deep_fixes_regression_guard', () => {
+  // 1) Aircraft detection matches underscore-delimited TT:ATCCOM.AC_MODEL_BE58/BE36 and rejects non-G36 Bonanzas
+  const eisH = sandbox.__WTG1000_EIS_HELPER__;
+  const g36H = sandbox.__WTG1000_G36_HELPER__;
+  assert.ok(eisH && g36H);
+  simvars['TITLE'] = 'Custom Livery N5800';
+  simvars['ATC MODEL'] = 'TT:ATCCOM.AC_MODEL_BE58.0.text';
+  simvars['ATC TYPE'] = 'BEECH';
+  simvars['NUMBER OF ENGINES'] = 2;
+  assert.equal(eisH.isBaronG58Airframe(), true, 'AC_MODEL_BE58 must match custom Baron G58 livery');
+  assert.equal(g36H.isBonanzaG36Airframe(), false, 'Baron must not match G36');
+
+  simvars['NUMBER OF ENGINES'] = 1;
+  simvars['TITLE'] = 'Custom Livery N36AB';
+  simvars['ATC MODEL'] = 'TT:ATCCOM.AC_MODEL_BE36.0.text';
+  assert.equal(g36H.isBonanzaG36Airframe(), true, 'AC_MODEL_BE36 must match custom Bonanza G36 livery');
+
+  simvars['TITLE'] = 'Beechcraft V35 Bonanza';
+  simvars['ATC MODEL'] = 'BE35';
+  assert.equal(g36H.isBonanzaG36Airframe(), false, 'V35 Bonanza must NOT match G36');
+
+  simvars['TITLE'] = 'Beechcraft Bonanza B36TC Turbo';
+  simvars['ATC MODEL'] = 'B36TC';
+  assert.equal(g36H.isBonanzaG36Airframe(), false, 'Turbocharged B36TC must NOT match NA G36');
+
+  // 2) G36 leaning pointer hysteresis must NOT flip Cruise Climb at 2520 RPM to MPC
+  const cc1 = g36H.wteG36LeaningTarget(10000, 2520, 19.5, false, false);
+  assert.equal(cc1.show, true);
+  assert.equal(cc1.mpc, false);
+  const cc2 = g36H.wteG36LeaningTarget(10000, 2520, 19.5, true, false);
+  assert.equal(cc2.show, true);
+  assert.equal(cc2.mpc, false, 'Cruise climb at 2520 RPM must stay in CC, not flip to MPC');
+  assert.equal(cc2.target, cc1.target, 'Cruise climb target must not jump +2.0 GPH');
+  const ccLean = g36H.wteG36LeaningTarget(10000, 2520, 13.0, true, false);
+  assert.equal(ccLean.show, false, 'Leaning to 13 GPH at 2520 RPM must hide pointer');
+
+  // 3) G36 GAL REM removes C172 35 GAL SK7 even when pages were not injected (MSFS 2020)
+  simvars['TITLE'] = 'Textron Aviation Bonanza G36';
+  simvars['ATC MODEL'] = 'TT:ATCCOM.AC_MODEL_BE36.0.text';
+  const items = new Map([[7, { label: { set() {} }, handler: () => {} }], [8, { label: { set() {} }, handler: () => {} }]]);
+  let removedSk7 = false;
+  let sk8Label = '';
+  const mockFuelMenu = {
+    publisher: { publishEvent() {} },
+    getItem: (i) => items.get(i),
+    removeItem: (i) => { if (i === 7) removedSk7 = true; items.delete(i); }
+  };
+  items.get(8).label.set = (v) => { sk8Label = v; };
+  eisH.patchBaronG58FuelRemMenuPresets({ getMenu: (k) => (k === 'fuel-rem-menu' ? mockFuelMenu : null) });
+  assert.equal(removedSk7, true, 'G36 GAL REM must remove C172 35 GAL SK7');
+  assert.equal(sk8Label, '74 GAL', 'G36 GAL REM SK8 must be 74 GAL');
+
+  // 4) ALT outer knob preserves 100-ft offsets (2500 -> 3500 UP, 3500 -> 2500 DOWN) and excludes missed-approach stops going DOWN
+  const altMgr = new MockAltitudeSelectManager();
+  altMgr.minValue = -1000; altMgr.maxValue = 50000; altMgr.incrSmall = 100; altMgr.incrLarge = 1000;
+  altMgr.lockAltToStepOnIncr = true; altMgr.altitudeHoldSlotSimVar = 'AUTOPILOT ALTITUDE LOCK VAR:1';
+  const origQs = sandbox.document.querySelector;
+  const mockFms = {
+    hasPrimaryFlightPlan: () => true,
+    getPrimaryFlightPlan: () => ({
+      activeLateralLeg: 0,
+      getSegmentFromLeg: () => ({ segmentType: 3, segmentIndex: 1 }),
+      segmentsOfType: (t) => t === 3 ? [{
+        segmentIndex: 1,
+        legs: [
+          { leg: { fixIcao: 'W      FAF01', altDesc: 1, altitude1: 2300 * 0.3048 }, flags: 0 },
+          { leg: { fixIcao: 'W      MAPR1', altDesc: 1, altitude1: 4500 * 0.3048 }, flags: 4 }
+        ]
+      }] : []
+    })
+  };
+  sandbox.document.querySelector = (sel) => (sel === 'wtg1000-mfd' ? { fms: mockFms } : origQs(sel));
+  try {
+    simvars['L:WT_MINIMUMS_MODE'] = 0;
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 2500;
+    altMgr.changeSelectedAltitude(2500, 1, true);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 3500, 'Outer ALT UP from 2500 must preserve 100-ft offset -> 3500');
+    altMgr.changeSelectedAltitude(3500, -1, true);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 2500, 'Outer ALT DOWN from 3500 must preserve 100-ft offset -> 2500');
+    // Descending from 5000 must NOT snag on missed-approach 4500!
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 5000;
+    altMgr.changeSelectedAltitude(5000, -1, true);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 4000, 'Outer ALT DOWN must not snag on missed-approach altitude 4500');
+  } finally {
+    sandbox.document.querySelector = origQs;
+  }
+
+  // Restore neutral aircraft state
+  simvars['TITLE'] = 'Cessna Skyhawk G1000 Asobo';
+  simvars['ATC MODEL'] = 'C172';
+  simvars['ATC TYPE'] = 'CESSNA';
+});
+
 if (process.exitCode) {
   console.error('CI VALIDATION FAILED');
   process.exit(process.exitCode);

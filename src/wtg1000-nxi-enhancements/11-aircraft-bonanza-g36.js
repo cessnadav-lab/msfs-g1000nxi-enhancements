@@ -20,8 +20,9 @@
             const title = String(SimVar.GetSimVarValue('TITLE', 'string') || '');
             const model = String(SimVar.GetSimVarValue('ATC MODEL', 'string') || '');
             const combined = title + ' ' + model;
-            if (/BARON|\bG58\b|\bBE58\b/i.test(combined)) return false;
-            if (!(/\bG36\b|\bBE36\b|BONANZA/i.test(combined))) return false;
+            if (/(?:^|[^A-Z0-9])(?:G58|BE58)(?:[^A-Z0-9]|$)|BARON/i.test(combined)) return false;
+            if (/(?:^|[^A-Z0-9])(?:V35[A-Z]?|F33[A-Z]?|[ABG]36T[CP]|TC|TP|TURBO|TURBINE)(?:[^A-Z0-9]|$)|TURBO\s*BONANZA|BONANZA\s*(?:V35|F33|T[CP])/i.test(combined)) return false;
+            if (!(/(?:^|[^A-Z0-9])(?:G36|BE36)(?:[^A-Z0-9]|$)|BONANZA\s*G36/i.test(combined))) return false;
             const engCnt = Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number') || 0);
             if (engCnt > 1) return false;
             return true;
@@ -114,9 +115,9 @@
 
     /**
      * Leaning pointer target. Pure function (testable): returns { show, target, mpc }.
-     * `wasShown` is the previous `show`, for the hysteresis.
+     * `wasShown` is the previous `show` and `wasMpc` is the previous `mpc`, for separate hysteresis.
      */
-    function wteG36LeaningTarget(altFt, rpm, ffGph, wasShown) {
+    function wteG36LeaningTarget(altFt, rpm, ffGph, wasShown, wasMpc) {
         const t = WTE_G36_LEAN_TABLE;
         let alt = Number(altFt) || 0;
         if (alt < t[0][0]) alt = t[0][0];
@@ -131,8 +132,10 @@
                 break;
             }
         }
-        const mpc = rpm > WTE_G36_LEAN_MPC_RPM - (wasShown ? WTE_G36_LEAN_RPM_HYST : 0);
-        const climb = ffGph > ccVal - (wasShown ? WTE_G36_LEAN_FF_HYST : 0);
+        const prevMpc = !!wasMpc;
+        const prevCc = !!(wasShown && !prevMpc);
+        const mpc = rpm > WTE_G36_LEAN_MPC_RPM - (prevMpc ? WTE_G36_LEAN_RPM_HYST : 0);
+        const climb = ffGph > ccVal - (prevCc ? WTE_G36_LEAN_FF_HYST : 0);
         const show = rpm > 500 && (mpc || climb);
         return { show: show, target: mpc ? mpcVal : ccVal, mpc: mpc };
     }
@@ -255,8 +258,9 @@
         const readout = wteSvg('text', { x: cx, y: H - 3, fill: 'white', 'font-size': 24, 'text-anchor': 'middle' }, svg);
         const colorFor = function (v) {
             // Clamp like the needle, so an overspeed past the scale end stays red (not white).
+            // Iterate in reverse to match painter's order (narrow red/yellow zones declared after a base zone win).
             const cv = Math.max(min, Math.min(max, v));
-            for (let i = 0; i < zones.length; i++) {
+            for (let i = zones.length - 1; i >= 0; i--) {
                 const z = zones[i];
                 if (cv >= z.begin && cv <= z.end) {
                     const c = String(z.color).toLowerCase();
@@ -336,7 +340,7 @@
             value.setAttribute('font-size', String(WTE_G36_FFLOW_VALUE_FONT));
             const cfg = spec.configuration;
             // Inline style wins over the fill attribute WT keeps setting from the color zones.
-            const paint = function (v) { value.style.fill = (v >= WTE_G36_FFLOW.zones[1].begin) ? 'red' : 'white'; };
+            const paint = function (v) { value.style.fill = (v > WTE_G36_FFLOW.zones[1].begin) ? 'red' : 'white'; };
             if (cfg && cfg.value1 && logicHost && typeof logicHost.addLogicAsNumber === 'function') {
                 paint(logicHost.addLogicAsNumber(cfg.value1, paint, 1));
             } else {
@@ -362,6 +366,7 @@
         wteSvg('path', { d: 'M 0 36 l 4 4 l 0 6 l -8 0 l 0 -6 z', fill: 'rgb(0,220,230)', stroke: 'black', 'stroke-width': 0.5 }, g);
         g.style.display = 'none';
         let shown = false;
+        let wasMpc = false;
         const lean = {
             getValueAsNumber: function () {
                 try {
@@ -369,8 +374,9 @@
                     const rpm = SimVar.GetSimVarValue('PROP RPM:1', 'rpm');
                     let ff = wteLogicNumber(cfg.value1, NaN);
                     if (isNaN(ff)) ff = SimVar.GetSimVarValue('ENG FUEL FLOW GPH:1', 'gallons per hour');
-                    const r = wteG36LeaningTarget(alt, rpm, ff, shown);
+                    const r = wteG36LeaningTarget(alt, rpm, ff, shown, wasMpc);
                     shown = r.show;
+                    wasMpc = r.show && r.mpc;
                     return r.show ? r.target : -1;
                 } catch (e) {
                     return -1;
@@ -482,9 +488,9 @@
     // -------------------------------------------------------------------------
     let bonanzaG36PagesAdded = false;
 
-    // EGT and CHT bar graphs in deg C, as in the Garmin G36 Lean page graphic.
+    // EGT and CHT bar graphs in deg C, as in the Garmin G36 Lean page graphic (IO-550-B CHT redline: 238 °C / 460 °F).
     const WTE_G36_EGT_C = { min: 540, max: 870 };
-    const WTE_G36_CHT_C = { min: 90, max: 250 };
+    const WTE_G36_CHT_C = { min: 90, max: 238 };
 
     function buildBonanzaG36LeanAndSystemXml() {
         const ff = '<Simvar name="ENG FUEL FLOW GPH:1" unit="gallons per hour"/>';
@@ -514,9 +520,9 @@
         const leanXml = '<LeanPage>' + dials
             + row('FFLOW GPH', fix(1, ff))
             + cylinder('WTE_G36_EGT', 'EGT', 'GENERAL ENG EXHAUST GAS TEMPERATURE:1', WTE_G36_EGT_C, '<ShowPeak>True</ShowPeak>')
-            + cylinder('WTE_G36_CHT', 'CHT', 'ENG CYLINDER HEAD TEMPERATURE:1', WTE_G36_CHT_C, '')
+            + cylinder('WTE_G36_CHT', 'CHT', 'ENG CYLINDER HEAD TEMPERATURE:1', WTE_G36_CHT_C, '<ShowRedline>True</ShowRedline>')
             + '</LeanPage>';
-        const ffOn = '<Greater>' + ff + '<Constant>0.2</Constant></Greater>';
+        const rangeValid = '<And><Greater>' + ff + '<Constant>0.2</Constant></Greater><Greater>' + rem + '<Constant>0</Constant></Greater></And>';
         const sysXml = '<SystemPage>' + dials
             + header('SYSTEM')
             + row('OIL \u00B0C', fix(0, '<Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/>'))
@@ -527,13 +533,13 @@
             + row('GAL USED', fix(1, '<Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/>'))
             // ENDUR is H:MM; its value is replaced after parsing by wteG36EnduranceLogic.
             + '<Text id="wte_g36_endur"><Left>ENDUR</Left><Right><Constant>--:--</Constant></Right></Text>'
-            + row('RANGE NM', '<If><Condition>' + ffOn + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
+            + row('RANGE NM', '<If><Condition>' + rangeValid + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
             + header('ELECTRICAL')
             // ALT LOAD in percent: alternator 1 is rated 100 A, alternator 2 (standby) 20 A.
             + '<Text><Left>1</Left><Center>ALT LOAD %</Center><Right>2</Right></Text>'
-            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Multiply><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/><Constant>5</Constant></Multiply>') + '</Right></Text>'
+            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL GENALT BUS AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Multiply><Simvar name="ELECTRICAL GENALT BUS AMPS:2" unit="amps"/><Constant>5</Constant></Multiply>') + '</Right></Text>'
             + '<Text><Left>1</Left><Center>BUS VOLTS</Center><Right>2</Right></Text>'
-            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/>') + '</Right></Text>'
+            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL MAIN BUS VOLTAGE:1" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL MAIN BUS VOLTAGE:2" unit="volts"/>') + '</Right></Text>'
             + '</SystemPage>';
         return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';
     }
@@ -607,7 +613,6 @@
                 const gc = inst && inst.airframeOptions && inst.airframeOptions.gaugeConfig;
                 if (!gc || !Array.isArray(gc.enginePage)) continue;
                 const dials = [];        // MAN / RPM specs (all pages)
-                const engDials = [];     // ... on the Engine page (the PFD swap handles only those)
                 const decorated = [];    // stock Engine-page gauges to touch up after WT renders them
                 const pageNames = ['enginePage', 'leanPage', 'systemPage'];
                 for (let p = 0; p < pageNames.length; p++) {
@@ -623,10 +628,9 @@
                         g.__wteG36Done = true;
                         any = true;
                         if (role === 'man' || role === 'rpm') {
-                            dials.push(g);
-                            if (p === 0) engDials.push(g);
+                            dials.push({ g: g, pageIdx: p });
                         } else if (wteNeedsDecoration(g)) {
-                            decorated.push(g);
+                            decorated.push({ g: g, pageIdx: p });
                         }
                     }
                 }
@@ -635,13 +639,13 @@
                 if (canDispatch) {
                     // MFD: WT's column renders our dials in place of the stock gauges and decorates the rest.
                     for (let i = 0; i < dials.length; i++) {
-                        dials[i].__wteOrigType = dials[i].gaugeType;
-                        dials[i].gaugeType = WTE_SINGLE_DIAL_TYPE;
+                        dials[i].g.__wteOrigType = dials[i].g.gaugeType;
+                        dials[i].g.gaugeType = WTE_SINGLE_DIAL_TYPE;
                     }
                 } else {
-                    // PFD (reversionary): swap the dials in after WT draws the stock Engine page.
+                    // PFD (reversionary): swap the dials in after WT draws the stock EIS (Engine, Lean & System pages).
                     const targets = [];
-                    for (let i = 0; i < engDials.length; i++) targets.push({ g: engDials[i], render: wteRenderSingleDial });
+                    for (let i = 0; i < dials.length; i++) targets.push({ g: dials[i].g, render: wteRenderSingleDial, pageIdx: dials[i].pageIdx });
                     wteScheduleTwinDialDomSwap(inst, targets, decorated);
                 }
             }

@@ -4,14 +4,14 @@
     "title": "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer": "Garmin / Working Title",
     "creator": "Community Real-World IFR Enhancement",
-    "package_version": "2.2.8",
+    "package_version": "2.2.9",
     "minimum_game_version": "1.36.2",
     "release_notes": {
         "neutral": {
-            "LastUpdate": "v2.2.8 (Build 828): Adds authentic Garmin Beechcraft Baron G58 split twin-needle MAN IN and RPM dials with prop-sync indicator, 0-30 GPH fuel flow scale with live L/R numeric readouts, OIL PRES label, and unclipped >75 GAL fuel quantity labels (PRs #10 and #11 by cessnadav-lab), with zero impact on other aircraft.",
+            "LastUpdate": "v2.2.9 (Build 829): Adds Bonanza G36 EIS improvements (PR #12 by cessnadav-lab), fixes outer ALT knob (down-only descent/minimums stops, 100-ft offset preservation, RA/metric/MSFS 2024 stops), fixes MFD map zoom reset/clobbering across approach load/FPL/Wide mode/custom list pages, patches stock G1000/GFC 700 AFCS & Altitude Alerter bugs (APR/NAV mode reconciliation, ALTS direction & capture-abort, TO/GA disarm, VNV button sync, 000-deg LOC, VS 100-fpm rounding), and fixes FMS/Waypoint Submenu, Wide FPL, COM, Failures/Reversionary, and Baron G58/Bonanza G36/CT182T EIS audit issues.",
             "OlderHistory": ""
         }
     },
     "package_order_hint": "NONE",
-    "total_package_size": "00000000000000710415"
+    "total_package_size": "00000000000000916514"
 }

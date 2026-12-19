@@ -1,6 +1,6 @@
 /**
  * Garmin G1000 NXi Real-World Avionics Enhancements for MSFS 2020 & MSFS 2024 (WTG1000 / WTG1000v2)
- * Version: 2.2.8 (Build 828)
+ * Version: 2.2.9 (Build 829)
  *
  * Standalone global WTG1000 AvionicsPlugin supporting all G1000 NXi aircraft
  * (Asobo Cessna 172 Skyhawk G1000, Carenado CT182T, C208B, G36, G58, DA40NG, DA42, DA62, SR22, FSR500, etc.)
@@ -18,14 +18,280 @@
         return;
     }
 
-    const shouldInstallG1000Enhancements = !window.__WTG1000_NXI_ENHANCEMENTS_VER__;
-    if (shouldInstallG1000Enhancements) {
-        window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 828;
+    if (window.__WTG1000_NXI_ENHANCEMENTS_VER__) {
+        return;
     }
+    const shouldInstallG1000Enhancements = true;
+    window.__WTG1000_NXI_ENHANCEMENTS_VER__ = 829;
 
     // =========================================================================
     // 1. WTG1000 NXi Missed-Approach Procedure Load Fix (PFD & MFD)
     // =========================================================================
+
+    const RELOCATED_META_KEY = 'wt_relocated_mapr_meta';
+    const RELOCATED_SYNC_TOPIC = 'wt_relocated_mapr_sync';
+    const EXPLICIT_ACTIVATE_TOPIC = 'wt_explicit_activate_leg';
+    const syncedRelocatedMetaByPlanIndex = {};
+    let lastExplicitActivateInfo = null;
+
+    function matchesRelocatedMetaEntry(legDef, ent) {
+        if (!legDef || !legDef.leg || !ent) {
+            return false;
+        }
+        if (ent.legType !== undefined && legDef.leg.type !== ent.legType) {
+            return false;
+        }
+        const legIcao = legDef.leg.fixIcao || '';
+        if (ent.fixIcao && legIcao !== ent.fixIcao) {
+            return false;
+        }
+        return true;
+    }
+
+    function getRelocatedMetaForPlan(plan) {
+        let planMeta = null;
+        try {
+            if (plan && typeof plan.getUserData === 'function') {
+                const raw = plan.getUserData(RELOCATED_META_KEY);
+                if (raw && Array.isArray(raw.entries)) {
+                    planMeta = raw;
+                }
+            }
+        } catch (e) {}
+        const planIdx = (plan && typeof plan.planIndex === 'number') ? plan.planIndex : 0;
+        const busMeta = syncedRelocatedMetaByPlanIndex[planIdx] || null;
+        if (planMeta && busMeta) {
+            return (busMeta.ts || 0) > (planMeta.ts || 0) ? busMeta : planMeta;
+        }
+        return planMeta || busMeta;
+    }
+
+    function hasRelocatedMaprFlag(plan, legDef, flagName, segIndexOpt, segLegIndexOpt) {
+        try {
+            if (legDef && legDef.userData && legDef.userData[flagName]) {
+                return true;
+            }
+            if (!plan || !legDef) {
+                return false;
+            }
+            const meta = getRelocatedMetaForPlan(plan);
+            if (!meta || !Array.isArray(meta.entries) || meta.entries.length === 0) {
+                return false;
+            }
+            let segIdx = segIndexOpt;
+            let segLegIdx = segLegIndexOpt;
+            if ((typeof segIdx !== 'number' || typeof segLegIdx !== 'number')
+                && typeof plan.getLegIndexFromLeg === 'function'
+                && typeof plan.getSegmentIndex === 'function') {
+                const gIdx = plan.getLegIndexFromLeg(legDef);
+                if (gIdx >= 0) {
+                    segIdx = plan.getSegmentIndex(gIdx);
+                    const seg = typeof plan.tryGetSegment === 'function' ? plan.tryGetSegment(segIdx) : plan.getSegment(segIdx);
+                    if (seg) {
+                        segLegIdx = gIdx - seg.offset;
+                    }
+                }
+            }
+            for (let i = 0; i < meta.entries.length; i++) {
+                const ent = meta.entries[i];
+                if (!ent || !ent.flags || !ent.flags[flagName]) {
+                    continue;
+                }
+                if (typeof segIdx === 'number' && typeof segLegIdx === 'number'
+                    && ent.segIndex === segIdx && ent.segLegIndex === segLegIdx
+                    && matchesRelocatedMetaEntry(legDef, ent)) {
+                    return true;
+                }
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function publishRelocatedMeta(fms, plan, entries) {
+        const planIdx = (plan && typeof plan.planIndex === 'number') ? plan.planIndex : 0;
+        const ts = Date.now();
+        const payload = {
+            planIndex: planIdx,
+            ts: ts,
+            entries: entries
+        };
+        try {
+            syncedRelocatedMetaByPlanIndex[planIdx] = { ts: ts, entries: entries };
+        } catch (e) {}
+        try {
+            if (plan && typeof plan.setUserData === 'function') {
+                plan.setUserData(RELOCATED_META_KEY, { ts: ts, entries: entries });
+            }
+        } catch (e) {}
+        try {
+            if (fms && fms.bus && typeof fms.bus.getPublisher === 'function') {
+                fms.bus.getPublisher().pub(RELOCATED_SYNC_TOPIC, payload, true, false);
+            }
+        } catch (e) {}
+    }
+
+    function subscribeMissedApproachSyncBus(bus, plannerOrFms) {
+        try {
+            if (!bus || typeof bus.getSubscriber !== 'function') {
+                return;
+            }
+            if (plannerOrFms) {
+                bus._wtMissedApprPlannerRef = plannerOrFms;
+            }
+            if (bus._wtMissedApprBusSubbed) {
+                return;
+            }
+            bus._wtMissedApprBusSubbed = true;
+            const sub = bus.getSubscriber();
+            sub.on(RELOCATED_SYNC_TOPIC).handle(function (data) {
+                try {
+                    if (!data || typeof data.planIndex !== 'number') {
+                        return;
+                    }
+                    const entries = Array.isArray(data.entries) ? data.entries : [];
+                    syncedRelocatedMetaByPlanIndex[data.planIndex] = {
+                        ts: data.ts || Date.now(),
+                        entries: entries
+                    };
+                    const ref = bus._wtMissedApprPlannerRef;
+                    const planner = (ref && ref.flightPlanner) ? ref.flightPlanner : ref;
+                    if (planner && typeof planner.hasFlightPlan === 'function' && planner.hasFlightPlan(data.planIndex)) {
+                        const localPlan = planner.getFlightPlan(data.planIndex);
+                        if (localPlan && typeof localPlan.tryGetLeg === 'function') {
+                            for (let i = 0; i < entries.length; i++) {
+                                const ent = entries[i];
+                                if (!ent || !ent.flags) {
+                                    continue;
+                                }
+                                const legDef = localPlan.tryGetLeg(ent.segIndex, ent.segLegIndex);
+                                if (legDef && legDef.userData && matchesRelocatedMetaEntry(legDef, ent)) {
+                                    const keys = Object.keys(ent.flags);
+                                    for (let k = 0; k < keys.length; k++) {
+                                        if (ent.flags[keys[k]]) {
+                                            legDef.userData[keys[k]] = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (e) {}
+            });
+            sub.on(EXPLICIT_ACTIVATE_TOPIC).handle(function (data) {
+                try {
+                    if (!data) {
+                        return;
+                    }
+                    const now = Date.now();
+                    lastExplicitActivateInfo = {
+                        planIndex: typeof data.planIndex === 'number' ? data.planIndex : 0,
+                        segmentIndex: data.segmentIndex,
+                        segmentLegIndex: data.segmentLegIndex,
+                        globalIndex: data.globalIndex,
+                        localTs: now
+                    };
+                    const ref = bus._wtMissedApprPlannerRef;
+                    const planner = (ref && ref.flightPlanner) ? ref.flightPlanner : ref;
+                    if (planner && typeof planner.hasFlightPlan === 'function' && planner.hasFlightPlan(lastExplicitActivateInfo.planIndex)) {
+                        const localPlan = planner.getFlightPlan(lastExplicitActivateInfo.planIndex);
+                        const legDef = (localPlan && typeof localPlan.tryGetLeg === 'function')
+                            ? localPlan.tryGetLeg(data.segmentIndex, data.segmentLegIndex)
+                            : null;
+                        if (legDef && legDef.userData) {
+                            legDef.userData['wt_explicit_activate_ts'] = now;
+                        }
+                    }
+                } catch (e) {}
+            });
+        } catch (e) {}
+    }
+
+    function copyRelocatedLegVerticalData(plan, segIndex, segLegIndex, srcDef) {
+        try {
+            if (!plan || segIndex < 0 || segLegIndex < 0 || !srcDef || !srcDef.verticalData) {
+                return;
+            }
+            if (typeof plan.setLegVerticalData !== 'function') {
+                return;
+            }
+            plan.setLegVerticalData(segIndex, segLegIndex, Object.assign({}, srcDef.verticalData));
+        } catch (e) {}
+    }
+
+    function clearStaleArrivalSegments(plan, activeLegDef) {
+        if (!plan || !plan.procedureDetails || plan.procedureDetails.arrivalIndex < 0) {
+            return;
+        }
+        plan.setArrival();
+        const arrSegments = Array.from(plan.segmentsOfType(sdk.FlightPlanSegmentType.Arrival));
+        for (let i = arrSegments.length - 1; i >= 0; i--) {
+            const arrSeg = arrSegments[i];
+            if (!arrSeg) {
+                continue;
+            }
+            const segLen = Array.isArray(arrSeg.legs) ? arrSeg.legs.length : 0;
+            const nextPlanLen = Math.max(0, plan.length - segLen);
+            if (plan.activeLateralLeg >= nextPlanLen || (segLen > 0 && arrSeg.offset <= plan.activeLateralLeg)) {
+                let safeIdx = plan.activeLateralLeg;
+                if (arrSeg.offset <= safeIdx) {
+                    safeIdx = Math.max(0, safeIdx - segLen);
+                }
+                safeIdx = nextPlanLen > 0 ? Math.min(safeIdx, nextPlanLen - 1) : 0;
+                if (safeIdx !== plan.activeLateralLeg) {
+                    plan.setLateralLeg(safeIdx);
+                }
+            }
+            plan.removeSegment(arrSeg.segmentIndex);
+        }
+        if (activeLegDef && typeof plan.getLegIndexFromLeg === 'function') {
+            const verifiedIdx = plan.getLegIndexFromLeg(activeLegDef);
+            if (verifiedIdx >= 0 && verifiedIdx !== plan.activeLateralLeg) {
+                plan.setLateralLeg(verifiedIdx);
+            }
+        }
+    }
+
+    function isValidApproachTarget(facility, approachIndex, visualRunwayNumber, visualRunwayDesignator) {
+        if (!facility) {
+            return false;
+        }
+        const isVisual = typeof approachIndex === 'number' && approachIndex < 0;
+        if (isVisual) {
+            if (visualRunwayNumber === undefined || visualRunwayNumber === null) {
+                return false;
+            }
+            if (Array.isArray(facility.runways)) {
+                if (sdk && sdk.RunwayUtils && typeof sdk.RunwayUtils.matchOneWayRunway === 'function') {
+                    return !!sdk.RunwayUtils.matchOneWayRunway(facility, visualRunwayNumber, visualRunwayDesignator);
+                }
+                return facility.runways.length > 0;
+            }
+            return true;
+        }
+        if (typeof approachIndex !== 'number' || isNaN(approachIndex)) {
+            return false;
+        }
+        if (Array.isArray(facility.approaches)) {
+            return !!facility.approaches[approachIndex];
+        }
+        return true;
+    }
+
+    function isValidVfrApproachTarget(facility, approachIndex) {
+        if (!facility) {
+            return false;
+        }
+        if (typeof approachIndex === 'number') {
+            if (isNaN(approachIndex) || approachIndex < 0) {
+                return false;
+            }
+            if (Array.isArray(facility.approaches)) {
+                return !!facility.approaches[approachIndex];
+            }
+            return true;
+        }
+        return !!approachIndex;
+    }
 
     function isHoldLegType(legType) {
         if (!sdk) {
@@ -246,27 +512,64 @@
             }
         }
 
+        // Capture rollback info and existing valid relocated meta before mutating
+        const prevDirectToData = (plan.directToData && plan.directToData.segmentIndex >= 0)
+            ? { segmentIndex: plan.directToData.segmentIndex, segmentLegIndex: plan.directToData.segmentLegIndex }
+            : null;
+        const prevMetaObj = getRelocatedMetaForPlan(plan);
+        const prevMetaEntries = (prevMetaObj && Array.isArray(prevMetaObj.entries)) ? prevMetaObj.entries.slice() : [];
+        const metaEntries = [];
+        for (let i = 0; i < prevMetaEntries.length; i++) {
+            const ent = prevMetaEntries[i];
+            const existingLeg = (ent && typeof plan.tryGetLeg === 'function')
+                ? plan.tryGetLeg(ent.segIndex, ent.segLegIndex)
+                : null;
+            if (existingLeg && matchesRelocatedMetaEntry(existingLeg, ent)) {
+                metaEntries.push({
+                    segIndex: ent.segIndex,
+                    segLegIndex: ent.segLegIndex,
+                    fixIcao: ent.fixIcao,
+                    legType: ent.legType,
+                    flags: Object.assign({}, ent.flags)
+                });
+            }
+        }
+        const addMetaFlag = function (segIdx, segLegIdx, legDef, flagName) {
+            plan.setLegUserData(segIdx, segLegIdx, flagName, true);
+            let found = null;
+            for (let i = 0; i < metaEntries.length; i++) {
+                if (metaEntries[i].segIndex === segIdx && metaEntries[i].segLegIndex === segLegIdx) {
+                    found = metaEntries[i];
+                    break;
+                }
+            }
+            if (!found) {
+                found = {
+                    segIndex: segIdx,
+                    segLegIndex: segLegIdx,
+                    fixIcao: (legDef && legDef.leg && legDef.leg.fixIcao) || '',
+                    legType: (legDef && legDef.leg) ? legDef.leg.type : undefined,
+                    flags: {}
+                };
+                metaEntries.push(found);
+            }
+            found.flags[flagName] = true;
+        };
+
         // Clear any stale Direct-To data pointing into the old approach segment
         if (plan.directToData && plan.directToData.segmentIndex === activeSegIndex) {
             plan.setDirectToData(-1);
         }
 
-        // If an Arrival (STAR) was previously flown before the missed approach, remove it so it
-        // does not end up ahead of the Enroute hold we are about to place at the end of Enroute.
-        if (clearStaleArrival && plan.procedureDetails && plan.procedureDetails.arrivalIndex >= 0) {
-            plan.setArrival();
-            const arrSegments = Array.from(plan.segmentsOfType(sdk.FlightPlanSegmentType.Arrival));
-            for (let i = arrSegments.length - 1; i >= 0; i--) {
-                plan.removeSegment(arrSegments[i].segmentIndex);
-            }
-        }
-
+        // Locate or insert target Enroute segment BEFORE removing any Arrival segments so activeLateralLeg stays in-bounds
         let enrouteSegIndex = fms.findLastEnrouteSegmentIndex(plan);
         let enrouteSegment = plan.tryGetSegment(enrouteSegIndex);
+        let createdEnrouteSeg = false;
         if (!enrouteSegment || enrouteSegment.segmentType !== sdk.FlightPlanSegmentType.Enroute || enrouteSegment.airway !== undefined) {
             const insertIdx = enrouteSegment ? enrouteSegIndex + 1 : 1;
             enrouteSegment = fms.planInsertSegment(insertIdx, sdk.FlightPlanSegmentType.Enroute);
             enrouteSegIndex = enrouteSegment.segmentIndex;
+            createdEnrouteSeg = true;
         }
 
         const Lt = sdk.LegType;
@@ -275,10 +578,12 @@
         let firstAddedDef = null;
         let newActiveDef = null;
         let lastAddedDef = null;
+        const addedDefs = [];
 
         if (tailDefs.length === 1 && isHoldLegType(legType)) {
             if (enrouteSegment.legs.length > 0 || plan.getPrevLeg(enrouteSegIndex, 0) !== null) {
                 const discoDef = plan.addLeg(enrouteSegIndex, sdk.FlightPlan.createLeg({ type: Lt.Discontinuity }));
+                addedDefs.push(discoDef);
                 if (!firstAddedDef) {
                     firstAddedDef = discoDef;
                 }
@@ -290,9 +595,12 @@
             const ingressMode = (sdk.LNavTransitionMode && sdk.LNavTransitionMode.Ingress !== undefined)
                 ? sdk.LNavTransitionMode.Ingress
                 : 1;
+            const unsuspendMode = (sdk.LNavTransitionMode && sdk.LNavTransitionMode.Unsuspend !== undefined)
+                ? sdk.LNavTransitionMode.Unsuspend
+                : 3;
             let parentFixLeg = null;
 
-            if (transMode === ingressMode
+            if ((transMode === ingressMode || transMode === unsuspendMode)
                 && prevLegDef
                 && prevLegDef.calculated
                 && prevLegDef.calculated.flightPath
@@ -318,27 +626,30 @@
             }
 
             const parentDef = plan.addLeg(enrouteSegIndex, parentFixLeg);
+            addedDefs.push(parentDef);
             if (!firstAddedDef) {
                 firstAddedDef = parentDef;
             }
 
             const holdLegCopy = sdk.FlightPlan.createLeg(activeLegDef.leg);
-            holdLegCopy.type = Lt.HM;
             if (sdk.FixTypeFlags && sdk.FixTypeFlags.MAHP) {
                 holdLegCopy.fixTypeFlags &= ~sdk.FixTypeFlags.MAHP;
             }
             newActiveDef = plan.addLeg(enrouteSegIndex, holdLegCopy);
+            addedDefs.push(newActiveDef);
             if (activeLegDef.calculated) {
                 newActiveDef.calculated = cloneLegCalculations(activeLegDef.calculated);
             }
             const newSegLegIndex = enrouteSegment.legs.indexOf(newActiveDef);
             if (newSegLegIndex >= 0) {
-                plan.setLegUserData(enrouteSegIndex, newSegLegIndex, 'wt_relocated_mapr_hold', true);
+                copyRelocatedLegVerticalData(plan, enrouteSegIndex, newSegLegIndex, activeLegDef);
+                addMetaFlag(enrouteSegIndex, newSegLegIndex, newActiveDef, 'wt_relocated_mapr_hold');
             }
             lastAddedDef = newActiveDef;
         } else {
             if (enrouteSegment.legs.length > 0 || plan.getPrevLeg(enrouteSegIndex, 0) !== null) {
                 const discoDef = plan.addLeg(enrouteSegIndex, sdk.FlightPlan.createLeg({ type: Lt.Discontinuity }), undefined, dtoFlag);
+                addedDefs.push(discoDef);
                 if (!firstAddedDef) {
                     firstAddedDef = discoDef;
                 }
@@ -349,6 +660,7 @@
                     type: Lt.IF,
                     fixIcao: prevLegDef.leg.fixIcao
                 }), undefined, dtoFlag);
+                addedDefs.push(fmOriginDef);
                 if (!firstAddedDef) {
                     firstAddedDef = fmOriginDef;
                 }
@@ -359,6 +671,7 @@
                         lat: anchorLat,
                         lon: anchorLon
                     }), undefined, dtoFlag);
+                    addedDefs.push(anchorIfDef);
                     if (!firstAddedDef) {
                         firstAddedDef = anchorIfDef;
                     }
@@ -367,6 +680,7 @@
                         type: Lt.IF,
                         fixIcao: prevLegDef.leg.fixIcao
                     }), undefined, dtoFlag);
+                    addedDefs.push(anchorFixDef);
                     if (!firstAddedDef) {
                         firstAddedDef = anchorFixDef;
                     }
@@ -398,11 +712,9 @@
                 if (sdk.FixTypeFlags && sdk.FixTypeFlags.MAHP) {
                     legCopy.fixTypeFlags &= ~sdk.FixTypeFlags.MAHP;
                 }
-                if (isHoldLegType(legCopy.type)) {
-                    legCopy.type = Lt.HM;
-                }
 
                 const addedDef = plan.addLeg(enrouteSegIndex, legCopy);
+                addedDefs.push(addedDef);
                 if (srcDef.calculated) {
                     addedDef.calculated = cloneLegCalculations(srcDef.calculated);
                 }
@@ -411,9 +723,10 @@
                 }
                 const addedSegLegIdx = enrouteSegment.legs.indexOf(addedDef);
                 if (addedSegLegIdx >= 0) {
-                    plan.setLegUserData(enrouteSegIndex, addedSegLegIdx, 'wt_relocated_mapr_hold', true);
+                    copyRelocatedLegVerticalData(plan, enrouteSegIndex, addedSegLegIdx, srcDef);
+                    addMetaFlag(enrouteSegIndex, addedSegLegIdx, addedDef, 'wt_relocated_mapr_hold');
                     if (newActiveDef === null && !isHoldLegType(legCopy.type)) {
-                        plan.setLegUserData(enrouteSegIndex, addedSegLegIdx, 'wt_relocated_mapr_direct_arrow', true);
+                        addMetaFlag(enrouteSegIndex, addedSegLegIdx, addedDef, 'wt_relocated_mapr_direct_arrow');
                     }
                 }
                 if (newActiveDef === null) {
@@ -427,16 +740,82 @@
                 if (!isHoldLegType(lastType) && lastType !== Lt.FM && lastType !== Lt.VM) {
                     const lastSegIdx = enrouteSegment.legs.indexOf(lastAddedDef);
                     if (lastSegIdx >= 0) {
-                        plan.setLegUserData(enrouteSegIndex, lastSegIdx, 'wt_relocated_mapr_suspend_end', true);
+                        addMetaFlag(enrouteSegIndex, lastSegIdx, lastAddedDef, 'wt_relocated_mapr_suspend_end');
                     }
                 }
             }
         }
 
+        // Publish cross-instrument synced metadata BEFORE switching activeLateralLeg
+        publishRelocatedMeta(fms, plan, metaEntries);
+
         const calcStartIndex = firstAddedDef ? plan.getLegIndexFromLeg(firstAddedDef) : -1;
         const newGlobalIndex = plan.getLegIndexFromLeg(newActiveDef);
         plan.setCalculatingLeg(calcStartIndex >= 0 ? calcStartIndex : newGlobalIndex);
         plan.setLateralLeg(newGlobalIndex);
+
+        // Remove stale Arrival segments AFTER activeLateralLeg is safely anchored in Enroute
+        if (clearStaleArrival) {
+            clearStaleArrivalSegments(plan, newActiveDef);
+        }
+
+        return {
+            enrouteSegIndex: enrouteSegIndex,
+            createdEnrouteSeg: createdEnrouteSeg,
+            addedDefs: addedDefs,
+            origActiveLegDef: activeLegDef,
+            newActiveDef: newActiveDef,
+            prevDirectToData: prevDirectToData,
+            prevMetaEntries: prevMetaEntries
+        };
+    }
+
+    function rollbackRelocatedMissedLeg(fms, reloc) {
+        if (!fms || !reloc) {
+            return;
+        }
+        try {
+            const plan = fms.getPrimaryFlightPlan();
+            if (!plan) {
+                return;
+            }
+            if (reloc.origActiveLegDef && typeof plan.getLegIndexFromLeg === 'function') {
+                const origIdx = plan.getLegIndexFromLeg(reloc.origActiveLegDef);
+                if (origIdx >= 0) {
+                    plan.setCalculatingLeg(origIdx);
+                    plan.setLateralLeg(origIdx);
+                }
+            }
+            if (reloc.createdEnrouteSeg) {
+                const seg = plan.tryGetSegment(reloc.enrouteSegIndex);
+                if (seg && seg.segmentType === sdk.FlightPlanSegmentType.Enroute) {
+                    plan.removeSegment(reloc.enrouteSegIndex);
+                }
+            } else if (Array.isArray(reloc.addedDefs) && reloc.addedDefs.length > 0) {
+                const seg = plan.tryGetSegment(reloc.enrouteSegIndex);
+                if (seg) {
+                    for (let i = reloc.addedDefs.length - 1; i >= 0; i--) {
+                        const idx = seg.legs.indexOf(reloc.addedDefs[i]);
+                        if (idx >= 0) {
+                            plan.removeLeg(reloc.enrouteSegIndex, idx, true);
+                        }
+                    }
+                }
+            }
+            if (reloc.origActiveLegDef && typeof plan.getLegIndexFromLeg === 'function') {
+                const finalOrigIdx = plan.getLegIndexFromLeg(reloc.origActiveLegDef);
+                if (finalOrigIdx >= 0) {
+                    plan.setCalculatingLeg(finalOrigIdx);
+                    plan.setLateralLeg(finalOrigIdx);
+                }
+            }
+            if (reloc.prevDirectToData && reloc.prevDirectToData.segmentIndex >= 0) {
+                plan.setDirectToData(reloc.prevDirectToData.segmentIndex, reloc.prevDirectToData.segmentLegIndex);
+            }
+            publishRelocatedMeta(fms, plan, reloc.prevMetaEntries || []);
+        } catch (e) {
+            console.error('CT182TGfc700Plugin: rollbackRelocatedMissedLeg error', e);
+        }
     }
 
     function clearSpentApproachAfterRelocation(fms) {
@@ -475,6 +854,9 @@
             const origResetVectors = LNavComp.prototype.resetVectors;
             LNavComp.prototype.resetVectors = function () {
                 try {
+                    if (this.bus) {
+                        subscribeMissedApproachSyncBus(this.bus, this.flightPlanner);
+                    }
                     const fp = (this.flightPlanner && typeof this.flightPlanner.hasActiveFlightPlan === 'function' && this.flightPlanner.hasActiveFlightPlan())
                         ? this.flightPlanner.getActiveFlightPlan()
                         : null;
@@ -483,13 +865,30 @@
 
                     if (fp && oldLeg && newLeg && this.currentState) {
                         const explicitTs = (newLeg.userData && newLeg.userData['wt_explicit_activate_ts']) || 0;
-                        const isExplicitActivation = (Date.now() - explicitTs) < 500;
+                        let isExplicitActivation = (Date.now() - explicitTs) < 500;
+                        if (!isExplicitActivation && lastExplicitActivateInfo && (Date.now() - lastExplicitActivateInfo.localTs) < 500) {
+                            const planIdx = (typeof fp.planIndex === 'number') ? fp.planIndex : 0;
+                            if (lastExplicitActivateInfo.planIndex === planIdx) {
+                                if (lastExplicitActivateInfo.globalIndex === fp.activeLateralLeg) {
+                                    isExplicitActivation = true;
+                                } else if (typeof fp.getSegmentIndex === 'function') {
+                                    const curSegIdx = fp.getSegmentIndex(fp.activeLateralLeg);
+                                    const curSeg = typeof fp.tryGetSegment === 'function' ? fp.tryGetSegment(curSegIdx) : null;
+                                    const curSegLegIdx = curSeg ? (fp.activeLateralLeg - curSeg.offset) : -1;
+                                    if (curSegIdx === lastExplicitActivateInfo.segmentIndex && curSegLegIdx === lastExplicitActivateInfo.segmentLegIndex) {
+                                        isExplicitActivation = true;
+                                    }
+                                }
+                            }
+                        }
 
                         if (!isExplicitActivation) {
                             const isSameLegObj = (oldLeg === newLeg);
                             const missedFlag = (sdk.LegDefinitionFlags && sdk.LegDefinitionFlags.MissedApproach) ? sdk.LegDefinitionFlags.MissedApproach : 2;
+                            const hasRelocatedHold = hasRelocatedMaprFlag(fp, newLeg, 'wt_relocated_mapr_hold');
+                            const hasRelocatedSuspendEnd = hasRelocatedMaprFlag(fp, newLeg, 'wt_relocated_mapr_suspend_end');
                             const isRelocatedFromMissed = (oldLeg !== newLeg)
-                                && !!(newLeg.userData && newLeg.userData['wt_relocated_mapr_hold'])
+                                && hasRelocatedHold
                                 && ((oldLeg.flags & missedFlag) === missedFlag);
 
                             const legType = newLeg.leg && newLeg.leg.type;
@@ -497,12 +896,19 @@
                             const isHoldOrManual = isHoldLegType(legType)
                                 || legType === Lt.VM
                                 || legType === Lt.FM
-                                || !!(newLeg.userData && newLeg.userData['wt_relocated_mapr_hold']);
+                                || hasRelocatedHold;
 
                             if (isHoldOrManual && (isSameLegObj || isRelocatedFromMissed)) {
                                 let savedVecIdx = this.currentState.vectorIndex;
                                 const savedTransMode = this.currentState.transitionMode;
                                 const savedSuspended = this.currentState.isSuspended;
+                                const oldGlobalLegIndex = this.currentState.globalLegIndex;
+                                const savedStateInhibited = this.currentState.inhibitedSuspendLegIndex;
+                                const savedSelfInhibited = (typeof this.inhibitedSuspendLegIndex === 'number')
+                                    ? this.inhibitedSuspendLegIndex
+                                    : -1;
+                                const wasSuspendInhibited = (oldGlobalLegIndex >= 0 && savedStateInhibited === oldGlobalLegIndex)
+                                    || (oldGlobalLegIndex >= 0 && savedSelfInhibited === oldGlobalLegIndex);
 
                                 origResetVectors.apply(this, arguments);
 
@@ -515,8 +921,11 @@
                                 this.currentState.vectorIndex = savedVecIdx;
                                 this.currentState.transitionMode = savedTransMode;
                                 this.currentState.isSuspended = savedSuspended;
-                                if (savedSuspended && (legType === Lt.VM || legType === Lt.FM)) {
+                                if (wasSuspendInhibited || (savedSuspended && (legType === Lt.VM || legType === Lt.FM || hasRelocatedSuspendEnd))) {
                                     this.currentState.inhibitedSuspendLegIndex = fp.activeLateralLeg;
+                                    if (typeof this.inhibitedSuspendLegIndex === 'number') {
+                                        this.inhibitedSuspendLegIndex = fp.activeLateralLeg;
+                                    }
                                 }
                                 return;
                             }
@@ -531,10 +940,18 @@
                 LNavComp.prototype.applyEndOfLegSuspends = function (plan, state, out) {
                     const res = origApplyEndSusp.call(this, plan, state, out);
                     try {
-                        if (res && !res.isSuspended && plan && typeof plan.tryGetLeg === 'function') {
+                        if (res && !res.isSuspended
+                            && res.inhibitedSuspendLegIndex !== res.globalLegIndex
+                            && (!state || state.inhibitedSuspendLegIndex !== res.globalLegIndex)
+                            && this.inhibitedSuspendLegIndex !== res.globalLegIndex
+                            && plan && typeof plan.tryGetLeg === 'function') {
                             const leg = plan.tryGetLeg(res.globalLegIndex);
-                            if (leg && leg.userData && leg.userData['wt_relocated_mapr_suspend_end']) {
-                                return this.trySetSuspended(plan, res, true, res, true, false);
+                            if (leg && hasRelocatedMaprFlag(plan, leg, 'wt_relocated_mapr_suspend_end')) {
+                                const suspendedRes = this.trySetSuspended(plan, res, true, res, true, false);
+                                if (suspendedRes && suspendedRes.isSuspended) {
+                                    suspendedRes.inhibitedSuspendLegIndex = suspendedRes.globalLegIndex;
+                                }
+                                return suspendedRes;
                             }
                         }
                     } catch (e) {}
@@ -557,7 +974,9 @@
                 try {
                     if (plan && typeof plan.tryGetLeg === 'function') {
                         const toLeg = arg3 === undefined ? plan.tryGetLeg(arg2) : plan.tryGetLeg(arg2, arg3);
-                        if (toLeg && toLeg.userData && toLeg.userData['wt_relocated_mapr_direct_arrow']) {
+                        const segIdx = arg3 === undefined ? undefined : arg2;
+                        const segLegIdx = arg3 === undefined ? undefined : arg3;
+                        if (toLeg && hasRelocatedMaprFlag(plan, toLeg, 'wt_relocated_mapr_direct_arrow', segIdx, segLegIdx)) {
                             return undefined;
                         }
                     }
@@ -626,19 +1045,45 @@
                     }
                 }
 
-                const View = mod.SelectApproach;
-                if (View && View.prototype && !View.prototype._wtMissedApprViewPatched) {
-                    View.prototype._wtMissedApprViewPatched = true;
-                    if (typeof View.prototype.onActivated === 'function') {
-                        const origOnActivated = View.prototype.onActivated;
-                        View.prototype.onActivated = function () {
-                            const res = origOnActivated.apply(this, arguments);
-                            try {
-                                if (this.controller && this.controller.canLoad && this.controller.store && this.controller.fms) {
-                                    const valid = !!this.controller.store.selectedProcedure.get();
-                                    this.controller.canLoad.set(valid && this.controller.fms.canApproachLoad());
-                                }
-                            } catch (e) {}
+                const refreshViewCanLoad = function (view) {
+                    try {
+                        if (!view) {
+                            return;
+                        }
+                        const ctrl = view.controller
+                            || view.selectApproachController
+                            || (view.selectApproachRef && view.selectApproachRef.instance && view.selectApproachRef.instance.controller)
+                            || null;
+                        if (ctrl && typeof ctrl._wtRefreshCanLoad === 'function') {
+                            ctrl._wtRefreshCanLoad();
+                        } else if (ctrl && ctrl.canLoad && ctrl.store && ctrl.fms) {
+                            const valid = !!(ctrl.store.selectedProcedure && ctrl.store.selectedProcedure.get());
+                            ctrl.canLoad.set(valid && ctrl.fms.canApproachLoad());
+                        }
+                    } catch (e) {}
+                };
+
+                const MfdView = mod.MFDSelectApproach;
+                if (MfdView && MfdView.prototype && !MfdView.prototype._wtMissedApprViewPatched) {
+                    MfdView.prototype._wtMissedApprViewPatched = true;
+                    if (typeof MfdView.prototype.activate === 'function') {
+                        const origActivate = MfdView.prototype.activate;
+                        MfdView.prototype.activate = function () {
+                            const res = origActivate.apply(this, arguments);
+                            refreshViewCanLoad(this);
+                            return res;
+                        };
+                    }
+                }
+
+                const PfdView = mod.PFDSelectApproachView;
+                if (PfdView && PfdView.prototype && !PfdView.prototype._wtMissedApprViewPatched) {
+                    PfdView.prototype._wtMissedApprViewPatched = true;
+                    if (typeof PfdView.prototype.onViewOpened === 'function') {
+                        const origOnViewOpened = PfdView.prototype.onViewOpened;
+                        PfdView.prototype.onViewOpened = function () {
+                            const res = origOnViewOpened.apply(this, arguments);
+                            refreshViewCanLoad(this);
                             return res;
                         };
                     }
@@ -666,6 +1111,9 @@
             return;
         }
         fms._wtMissedApprLoadPatched = true;
+        if (fms.bus) {
+            subscribeMissedApproachSyncBus(fms.bus, fms);
+        }
 
         const origCanApproachLoad = fms.canApproachLoad.bind(fms);
         fms.canApproachLoad = function () {
@@ -694,10 +1142,30 @@
             const origActivateLeg = fms._activateLeg.bind(fms);
             fms._activateLeg = function (planIndex, segmentIndex, segmentLegIndex, inhibitImmediateSequence) {
                 try {
+                    const now = Date.now();
                     const plan = fms.hasFlightPlan(planIndex) ? fms.getFlightPlan(planIndex) : null;
                     const leg = plan ? plan.tryGetLeg(segmentIndex, segmentLegIndex) : null;
                     if (leg && leg.userData) {
-                        leg.userData['wt_explicit_activate_ts'] = Date.now();
+                        leg.userData['wt_explicit_activate_ts'] = now;
+                    }
+                    const globalIdx = (plan && leg && typeof plan.getLegIndexFromLeg === 'function')
+                        ? plan.getLegIndexFromLeg(leg)
+                        : -1;
+                    lastExplicitActivateInfo = {
+                        planIndex: planIndex,
+                        segmentIndex: segmentIndex,
+                        segmentLegIndex: segmentLegIndex,
+                        globalIndex: globalIdx,
+                        localTs: now
+                    };
+                    if (fms.bus && typeof fms.bus.getPublisher === 'function') {
+                        fms.bus.getPublisher().pub(EXPLICIT_ACTIVATE_TOPIC, {
+                            planIndex: planIndex,
+                            segmentIndex: segmentIndex,
+                            segmentLegIndex: segmentLegIndex,
+                            globalIndex: globalIdx,
+                            ts: now
+                        }, true, false);
                     }
                 } catch (e) {}
                 return origActivateLeg(planIndex, segmentIndex, segmentLegIndex, inhibitImmediateSequence);
@@ -714,8 +1182,9 @@
                     const lastEnrIdx = fms.findLastEnrouteSegmentIndex(plan);
                     const seg = plan.tryGetSegment(lastEnrIdx);
                     if (seg && seg.legs.length > 0) {
-                        const lastLeg = seg.legs[seg.legs.length - 1];
-                        if (lastLeg && lastLeg.userData && lastLeg.userData['wt_relocated_mapr_hold']) {
+                        const lastLegIdx = seg.legs.length - 1;
+                        const lastLeg = seg.legs[lastLegIdx];
+                        if (lastLeg && hasRelocatedMaprFlag(plan, lastLeg, 'wt_relocated_mapr_hold', lastEnrIdx, lastLegIdx)) {
                             return;
                         }
                     }
@@ -727,7 +1196,10 @@
         if (typeof fms.planRemoveDuplicateLeg === 'function') {
             const origRemoveDup = fms.planRemoveDuplicateLeg.bind(fms);
             fms.planRemoveDuplicateLeg = function (leg1, leg2) {
-                if (leg1 && leg1.userData && leg1.userData['wt_relocated_mapr_hold']) {
+                const primaryPlan = (typeof fms.hasPrimaryFlightPlan === 'function' && fms.hasPrimaryFlightPlan())
+                    ? fms.getPrimaryFlightPlan()
+                    : null;
+                if (leg1 && hasRelocatedMaprFlag(primaryPlan, leg1, 'wt_relocated_mapr_hold')) {
                     return null;
                 }
                 return origRemoveDup(leg1, leg2);
@@ -737,44 +1209,152 @@
         if (typeof fms.insertApproach === 'function') {
             const origInsertApproach = fms.insertApproach.bind(fms);
             fms.insertApproach = async function (facility, approachIndex, approachTransitionIndex, visualRunwayNumber, visualRunwayDesignator, skipCourseReversal = false, activate = false) {
+                const opId = (fms._wtMissedApprOpId || 0) + 1;
+                fms._wtMissedApprOpId = opId;
                 if (!activate && !fms._inActivateVtf) {
                     // Upstream-yielding guard: if Working Title natively supports missed-approach Load?
                     // (origCanApproachLoad() already returns true), defer to native insertApproach.
                     if (!origCanApproachLoad() && isPastLastFixInMissedApproach(fms)) {
-                        relocateActiveMissedLegToEnroute(fms, true);
-                        fms._suppressManageAirportLeg = true;
-                        try {
-                            return await origInsertApproach(facility, approachIndex, approachTransitionIndex, visualRunwayNumber, visualRunwayDesignator, skipCourseReversal, false);
-                        } finally {
-                            fms._suppressManageAirportLeg = false;
+                        if (!isValidApproachTarget(facility, approachIndex, visualRunwayNumber, visualRunwayDesignator)) {
+                            return origInsertApproach(facility, approachIndex, approachTransitionIndex, visualRunwayNumber, visualRunwayDesignator, skipCourseReversal, false);
                         }
+                        const reloc = relocateActiveMissedLegToEnroute(fms, false);
+                        fms._wtPendingReloc = reloc;
+                        fms._suppressManageAirportLeg = (fms._suppressManageAirportLeg || 0) + 1;
+                        let result = false;
+                        try {
+                            result = await origInsertApproach(facility, approachIndex, approachTransitionIndex, visualRunwayNumber, visualRunwayDesignator, skipCourseReversal, false);
+                        } catch (err) {
+                            if (fms._wtMissedApprOpId === opId && fms._wtPendingReloc === reloc) {
+                                fms._wtPendingReloc = null;
+                                rollbackRelocatedMissedLeg(fms, reloc);
+                            }
+                            throw err;
+                        } finally {
+                            fms._suppressManageAirportLeg = Math.max(0, (fms._suppressManageAirportLeg || 1) - 1);
+                        }
+                        if (result === false) {
+                            if (fms._wtMissedApprOpId === opId && fms._wtPendingReloc === reloc) {
+                                fms._wtPendingReloc = null;
+                                rollbackRelocatedMissedLeg(fms, reloc);
+                            }
+                        } else {
+                            if (fms._wtPendingReloc === reloc) {
+                                fms._wtPendingReloc = null;
+                            }
+                            clearStaleArrivalSegments(fms.getPrimaryFlightPlan(), reloc ? reloc.newActiveDef : null);
+                        }
+                        return result;
                     }
                     if (!origCanApproachLoad() && isDirectToRandomWithLoadablePrimary(fms)) {
                         prepareDormantPrimaryForRandomDirectLoad(fms);
                     }
                 }
-                return origInsertApproach(facility, approachIndex, approachTransitionIndex, visualRunwayNumber, visualRunwayDesignator, skipCourseReversal, activate);
+                const adoptedReloc = fms._wtPendingReloc || null;
+                if (adoptedReloc && !activate) {
+                    fms._suppressManageAirportLeg = (fms._suppressManageAirportLeg || 0) + 1;
+                }
+                let res;
+                try {
+                    res = await origInsertApproach(facility, approachIndex, approachTransitionIndex, visualRunwayNumber, visualRunwayDesignator, skipCourseReversal, activate);
+                } catch (err) {
+                    if (adoptedReloc && fms._wtMissedApprOpId === opId && fms._wtPendingReloc === adoptedReloc) {
+                        fms._wtPendingReloc = null;
+                        rollbackRelocatedMissedLeg(fms, adoptedReloc);
+                    }
+                    throw err;
+                } finally {
+                    if (adoptedReloc && !activate) {
+                        fms._suppressManageAirportLeg = Math.max(0, (fms._suppressManageAirportLeg || 1) - 1);
+                    }
+                }
+                if (adoptedReloc && fms._wtPendingReloc === adoptedReloc) {
+                    if (res === false && fms._wtMissedApprOpId === opId) {
+                        fms._wtPendingReloc = null;
+                        rollbackRelocatedMissedLeg(fms, adoptedReloc);
+                    } else if (res !== false) {
+                        fms._wtPendingReloc = null;
+                        if (!activate) {
+                            clearStaleArrivalSegments(fms.getPrimaryFlightPlan(), adoptedReloc.newActiveDef);
+                        }
+                    }
+                }
+                return res;
             };
         }
 
         if (typeof fms.insertVfrApproach === 'function') {
             const origInsertVfrApproach = fms.insertVfrApproach.bind(fms);
             fms.insertVfrApproach = async function (facility, approachIndex, isVtf, activate = false) {
+                const opId = (fms._wtMissedApprOpId || 0) + 1;
+                fms._wtMissedApprOpId = opId;
                 if (!activate && !fms._inActivateVtf) {
                     if (!origCanApproachLoad() && isPastLastFixInMissedApproach(fms)) {
-                        relocateActiveMissedLegToEnroute(fms, true);
-                        fms._suppressManageAirportLeg = true;
-                        try {
-                            return await origInsertVfrApproach(facility, approachIndex, isVtf, false);
-                        } finally {
-                            fms._suppressManageAirportLeg = false;
+                        if (!isValidVfrApproachTarget(facility, approachIndex)) {
+                            return origInsertVfrApproach(facility, approachIndex, isVtf, false);
                         }
+                        const reloc = relocateActiveMissedLegToEnroute(fms, false);
+                        fms._wtPendingReloc = reloc;
+                        fms._suppressManageAirportLeg = (fms._suppressManageAirportLeg || 0) + 1;
+                        let result = false;
+                        try {
+                            result = await origInsertVfrApproach(facility, approachIndex, isVtf, false);
+                        } catch (err) {
+                            if (fms._wtMissedApprOpId === opId && fms._wtPendingReloc === reloc) {
+                                fms._wtPendingReloc = null;
+                                rollbackRelocatedMissedLeg(fms, reloc);
+                            }
+                            throw err;
+                        } finally {
+                            fms._suppressManageAirportLeg = Math.max(0, (fms._suppressManageAirportLeg || 1) - 1);
+                        }
+                        if (result === false) {
+                            if (fms._wtMissedApprOpId === opId && fms._wtPendingReloc === reloc) {
+                                fms._wtPendingReloc = null;
+                                rollbackRelocatedMissedLeg(fms, reloc);
+                            }
+                        } else {
+                            if (fms._wtPendingReloc === reloc) {
+                                fms._wtPendingReloc = null;
+                            }
+                            clearStaleArrivalSegments(fms.getPrimaryFlightPlan(), reloc ? reloc.newActiveDef : null);
+                        }
+                        return result;
                     }
                     if (!origCanApproachLoad() && isDirectToRandomWithLoadablePrimary(fms)) {
                         prepareDormantPrimaryForRandomDirectLoad(fms);
                     }
                 }
-                return origInsertVfrApproach(facility, approachIndex, isVtf, activate);
+                const adoptedReloc = fms._wtPendingReloc || null;
+                if (adoptedReloc && !activate) {
+                    fms._suppressManageAirportLeg = (fms._suppressManageAirportLeg || 0) + 1;
+                }
+                let res;
+                try {
+                    res = await origInsertVfrApproach(facility, approachIndex, isVtf, activate);
+                } catch (err) {
+                    if (adoptedReloc && fms._wtMissedApprOpId === opId && fms._wtPendingReloc === adoptedReloc) {
+                        fms._wtPendingReloc = null;
+                        rollbackRelocatedMissedLeg(fms, adoptedReloc);
+                    }
+                    throw err;
+                } finally {
+                    if (adoptedReloc && !activate) {
+                        fms._suppressManageAirportLeg = Math.max(0, (fms._suppressManageAirportLeg || 1) - 1);
+                    }
+                }
+                if (adoptedReloc && fms._wtPendingReloc === adoptedReloc) {
+                    if (res === false && fms._wtMissedApprOpId === opId) {
+                        fms._wtPendingReloc = null;
+                        rollbackRelocatedMissedLeg(fms, adoptedReloc);
+                    } else if (res !== false) {
+                        fms._wtPendingReloc = null;
+                        if (!activate) {
+                            clearStaleArrivalSegments(fms.getPrimaryFlightPlan(), adoptedReloc.newActiveDef);
+                        }
+                    }
+                }
+                return res;
             };
         }
 
@@ -905,6 +1485,7 @@
         scrollTop: 0,
         savedIcao: '',
         savedRawText: '',
+        ownerViewKey: '',
         domRoot: null,
         domLeftArrow: null,
         domRightArrow: null,
@@ -1031,6 +1612,9 @@
             return;
         }
         loadRecentFromStorage();
+        if (recentIcaos.length > 0 && recentIcaos[0] === icao) {
+            return;
+        }
         const next = [icao];
         for (let i = 0; i < recentIcaos.length; i++) {
             if (recentIcaos[i] !== icao) {
@@ -1044,18 +1628,52 @@
         saveRecentToStorage();
     }
 
+    function recordRecentFromFplEvent(icao) {
+        if (!isSelectableWaypointIcao(icao)) {
+            return;
+        }
+        // Deduplicate PFD/MFD synced FlightPlanner writes: let MFD persist immediately;
+        // PFD checks after a short delay and skips writing if MFD already wrote the ICAO.
+        if (isPfdContext && typeof setTimeout === 'function') {
+            setTimeout(function () {
+                recordRecentIcao(icao);
+            }, 150);
+            return;
+        }
+        recordRecentIcao(icao);
+    }
+
     function seedRecentFromFlightPlan(fms) {
         try {
             if (!fms || typeof fms.hasPrimaryFlightPlan !== 'function' || !fms.hasPrimaryFlightPlan()) {
                 return;
             }
             loadRecentFromStorage();
+            if (isPfdContext) {
+                return;
+            }
             const plan = fms.getPrimaryFlightPlan();
+            const FPST = sdk.FlightPlanSegmentType || {};
             const cands = [];
             if (plan.originAirport) {
                 cands.push(plan.originAirport);
             }
-            if (typeof plan.legs === 'function') {
+            if (typeof plan.segments === 'function') {
+                for (const seg of plan.segments()) {
+                    if (!seg || !Array.isArray(seg.legs)) {
+                        continue;
+                    }
+                    if (seg.segmentType === FPST.Departure || seg.segmentType === FPST.Arrival || seg.segmentType === FPST.Approach) {
+                        continue;
+                    }
+                    for (let j = 0; j < seg.legs.length; j++) {
+                        const legDef = seg.legs[j];
+                        if (legDef && legDef.leg && legDef.leg.fixIcao) {
+                            cands.push(legDef.leg.fixIcao);
+                        }
+                    }
+                }
+            } else if (typeof plan.legs === 'function') {
                 for (const legDef of plan.legs()) {
                     if (legDef && legDef.leg && legDef.leg.fixIcao) {
                         cands.push(legDef.leg.fixIcao);
@@ -1066,14 +1684,18 @@
                 cands.push(plan.destinationAirport);
             }
             const seen = new Set(recentIcaos);
+            let changed = false;
             for (let i = 0; i < cands.length; i++) {
                 const ic = cands[i];
                 if (isSelectableWaypointIcao(ic) && !seen.has(ic) && recentIcaos.length < MAX_RECENT_WAYPOINTS) {
                     seen.add(ic);
                     recentIcaos.push(ic);
+                    changed = true;
                 }
             }
-            saveRecentToStorage();
+            if (changed) {
+                saveRecentToStorage();
+            }
         } catch (e) {}
     }
 
@@ -1148,21 +1770,8 @@
         let entry = nearestSessions.get(searchType);
         if (!entry) {
             const FST = sdk.FacilitySearchType || {};
-            const sessionPromise = Promise.resolve(facLoader.startNearestSearchSession(searchType)).then(function (session) {
-                if (session && searchType === (FST.Airport !== undefined ? FST.Airport : 1) && typeof session.setAirportFilter === 'function') {
-                    const ACM = sdk.AirportClassMask || {};
-                    const mask = (ACM.HardSurface || 1) | (ACM.SoftSurface || 2) | (ACM.AllWater || 4) | (ACM.HelipadOnly || 8);
-                    try {
-                        session.setAirportFilter(false, mask);
-                    } catch (e) {}
-                }
-                return session;
-            }).catch(function () {
-                return null;
-            });
-
             entry = {
-                sessionPromise: sessionPromise,
+                sessionPromise: null,
                 knownIcaos: new Set(),
                 sortedItems: [],
                 lastRefreshMs: 0,
@@ -1171,6 +1780,31 @@
                 inFlight: false,
                 pendingCallbacks: []
             };
+            entry.sessionPromise = Promise.resolve(facLoader.startNearestSearchSession(searchType)).then(function (session) {
+                if (!session) {
+                    if (nearestSessions.get(searchType) === entry) {
+                        nearestSessions.delete(searchType);
+                    }
+                    return null;
+                }
+                if (searchType === (FST.Airport !== undefined ? FST.Airport : 1) && typeof session.setAirportFilter === 'function') {
+                    const ACM = sdk.AirportClassMask || {};
+                    const mask = (ACM.HardSurface || 2)
+                        | (ACM.SoftSurface || 4)
+                        | (ACM.AllWater || 8)
+                        | (ACM.HeliportOnly || 16)
+                        | (ACM.Private || 32);
+                    try {
+                        session.setAirportFilter(false, mask);
+                    } catch (e) {}
+                }
+                return session;
+            }).catch(function () {
+                if (nearestSessions.get(searchType) === entry) {
+                    nearestSessions.delete(searchType);
+                }
+                return null;
+            });
             nearestSessions.set(searchType, entry);
         }
 
@@ -1201,6 +1835,9 @@
 
         entry.sessionPromise.then(function (session) {
             if (!session || typeof session.searchNearest !== 'function') {
+                if (nearestSessions.get(searchType) === entry) {
+                    nearestSessions.delete(searchType);
+                }
                 entry.inFlight = false;
                 flushCallbacks();
                 return;
@@ -1344,17 +1981,19 @@
                     const updated = updatedEntry ? updatedEntry.sortedItems.filter(function (it) { return matchesSearchFilter(it.icao, filter); }) : [];
                     const hadNone = activeSubmenuState.items.length === 0;
                     activeSubmenuState.items = updated;
-                    if (hadNone && updated.length > 0) {
+                    if (updated.length === 0) {
+                        activeSubmenuState.selectedIndex = -1;
+                        activeSubmenuState.scrollTop = 0;
+                        restoreSubmenuSavedPreview(wptInput, activeSubmenuState.inputComp, activeSubmenuState.savedIcao, activeSubmenuState.savedRawText);
+                    } else if (hadNone) {
                         activeSubmenuState.selectedIndex = 0;
                         activeSubmenuState.scrollTop = 0;
-                        previewIcaoInWaypointInput(wptInput, updated[0].icao);
+                        previewIcaoInWaypointInput(wptInput, updated[0].icao, false);
                     } else if (activeSubmenuState.selectedIndex >= updated.length) {
                         activeSubmenuState.selectedIndex = updated.length - 1;
-                        if (activeSubmenuState.selectedIndex >= 0) {
-                            previewIcaoInWaypointInput(wptInput, updated[activeSubmenuState.selectedIndex].icao);
-                        }
+                        previewIcaoInWaypointInput(wptInput, updated[activeSubmenuState.selectedIndex].icao, false);
                     } else if (activeSubmenuState.selectedIndex >= 0 && activeSubmenuState.selectedIndex < updated.length) {
-                        previewIcaoInWaypointInput(wptInput, updated[activeSubmenuState.selectedIndex].icao);
+                        previewIcaoInWaypointInput(wptInput, updated[activeSubmenuState.selectedIndex].icao, false);
                     }
                     renderActiveSubmenuDom();
                     publishSubmenuDiagnostics();
@@ -1383,17 +2022,19 @@
                     const updated = cachedUserItems.filter(function (it) { return matchesSearchFilter(it.icao, filter); });
                     const hadNone = activeSubmenuState.items.length === 0;
                     activeSubmenuState.items = updated;
-                    if (hadNone && updated.length > 0) {
+                    if (updated.length === 0) {
+                        activeSubmenuState.selectedIndex = -1;
+                        activeSubmenuState.scrollTop = 0;
+                        restoreSubmenuSavedPreview(wptInput, activeSubmenuState.inputComp, activeSubmenuState.savedIcao, activeSubmenuState.savedRawText);
+                    } else if (hadNone) {
                         activeSubmenuState.selectedIndex = 0;
                         activeSubmenuState.scrollTop = 0;
-                        previewIcaoInWaypointInput(wptInput, updated[0].icao);
+                        previewIcaoInWaypointInput(wptInput, updated[0].icao, false);
                     } else if (activeSubmenuState.selectedIndex >= updated.length) {
                         activeSubmenuState.selectedIndex = updated.length - 1;
-                        if (activeSubmenuState.selectedIndex >= 0) {
-                            previewIcaoInWaypointInput(wptInput, updated[activeSubmenuState.selectedIndex].icao);
-                        }
+                        previewIcaoInWaypointInput(wptInput, updated[activeSubmenuState.selectedIndex].icao, false);
                     } else if (activeSubmenuState.selectedIndex >= 0 && activeSubmenuState.selectedIndex < updated.length) {
-                        previewIcaoInWaypointInput(wptInput, updated[activeSubmenuState.selectedIndex].icao);
+                        previewIcaoInWaypointInput(wptInput, updated[activeSubmenuState.selectedIndex].icao, false);
                     }
                     renderActiveSubmenuDom();
                     publishSubmenuDiagnostics();
@@ -1414,7 +2055,7 @@
             styleEl.textContent = [
                 '.wt-wpt-submenu {',
                 '  position: absolute;',
-                '  z-index: 80;',
+                '  z-index: 20;',
                 '  width: 162px;',
                 '  background: #0a0c0f;',
                 '  border: 2px solid #b8c0c8;',
@@ -1570,7 +2211,8 @@
                 }
                 return;
             }
-            const hostEl = (typeof inputEl.closest === 'function' && inputEl.closest('.popout-dialog, .mfd-dark-background'))
+            const hostEl = (typeof inputEl.closest === 'function'
+                && inputEl.closest('.popout-dialog, .mfd-dark-background, .mfd-page, .pfd-page, .ui-view-container'))
                 || document.body;
             if (hostEl && root.parentElement !== hostEl) {
                 hostEl.appendChild(root);
@@ -1643,42 +2285,136 @@
         } catch (e) {}
     }
 
-    function previewIcaoInWaypointInput(wptInput, icao) {
+    function invalidateWaypointStoreLoads(wptInput) {
+        try {
+            if (!wptInput) {
+                return;
+            }
+            wptInput._wtLoadReqId = (wptInput._wtLoadReqId || 0) + 1;
+            wptInput._wtPendingLoadIcao = '';
+            wptInput._wtPendingLoadDone = true;
+            if (wptInput.store && typeof wptInput.store.loadIcaosOpId === 'number') {
+                wptInput.store.loadIcaosOpId++;
+            }
+        } catch (e) {}
+    }
+
+    function setWaypointInputVisualText(wptInput, inputComp, text) {
+        const str = text || '';
+        try {
+            const comp = inputComp || (wptInput && wptInput.inputComponentRef && wptInput.inputComponentRef.instance) || null;
+            if (comp && typeof comp.setText === 'function') {
+                comp.setText(str, 0, false);
+                return;
+            }
+            if (wptInput && typeof wptInput.onInputTextValueOverride === 'function') {
+                wptInput.onInputTextValueOverride(str);
+            }
+        } catch (e) {}
+    }
+
+    function restoreSubmenuSavedPreview(wptInput, inputComp, savedIcao, savedRawText) {
+        if (!wptInput) {
+            return;
+        }
+        invalidateWaypointStoreLoads(wptInput);
+        if (!wptInput._wtIsInsideWptInfo) {
+            const fallbackIdent = (savedIcao && sdk.ICAO && typeof sdk.ICAO.getIdent === 'function')
+                ? sdk.ICAO.getIdent(savedIcao).trim()
+                : '';
+            setWaypointInputVisualText(wptInput, inputComp, savedRawText || fallbackIdent);
+            return;
+        }
+        if (savedIcao) {
+            previewIcaoInWaypointInput(wptInput, savedIcao, false);
+        } else {
+            previewIcaoInWaypointInput(wptInput, '', false);
+            if (savedRawText) {
+                setWaypointInputVisualText(wptInput, inputComp, savedRawText);
+            }
+        }
+    }
+
+    function previewIcaoInWaypointInput(wptInput, icao, isCommit) {
         if (!wptInput || !wptInput.store) {
             return Promise.resolve();
         }
         const ident = (icao && sdk.ICAO && typeof sdk.ICAO.getIdent === 'function')
             ? sdk.ICAO.getIdent(icao).trim()
             : '';
+
+        // Hover-only preview on non-WptInfo inputs (SelectApproach / SelectDepArr / DirectTo / WPT):
+        // Update visible input text only without mutating props.selectedIcao or directToExistingData until ENT.
+        if (!isCommit && !wptInput._wtIsInsideWptInfo) {
+            setWaypointInputVisualText(wptInput, activeSubmenuState.inputComp, ident);
+            return Promise.resolve();
+        }
+
         try {
-            if (wptInput.props && wptInput.props.selectedIcao && typeof wptInput.props.selectedIcao.set === 'function') {
-                wptInput.props.selectedIcao.set(icao || '');
-            }
-            if (typeof wptInput.onInputTextValueOverride === 'function') {
-                wptInput.onInputTextValueOverride(ident);
-            }
+            setWaypointInputVisualText(wptInput, activeSubmenuState.inputComp, ident);
             if (wptInput.store.inputValue && typeof wptInput.store.inputValue.set === 'function') {
                 wptInput.store.inputValue.set(ident);
             }
             if (!icao) {
+                invalidateWaypointStoreLoads(wptInput);
                 wptInput.store._matchedIcaos = [];
                 wptInput.store._matchedWaypoints = [];
                 if (typeof wptInput.store.clearWaypoint === 'function') {
                     wptInput.store.clearWaypoint();
                 }
+                if (isCommit && wptInput.props && wptInput.props.selectedIcao && typeof wptInput.props.selectedIcao.set === 'function') {
+                    if (typeof wptInput.props.selectedIcao.get !== 'function' || wptInput.props.selectedIcao.get() !== '') {
+                        wptInput.props.selectedIcao.set('');
+                    }
+                }
                 wptInput._wtPendingLoadPromise = Promise.resolve();
                 return wptInput._wtPendingLoadPromise;
             }
             const curWpt = wptInput.store.selectedWaypoint && wptInput.store.selectedWaypoint.get();
-            if (curWpt && curWpt.facility && curWpt.facility.get() && curWpt.facility.get().icao === icao) {
+            const curFac = curWpt && curWpt.facility && curWpt.facility.get();
+            if (curFac && curFac.icao === icao) {
+                if (isCommit && wptInput.props && wptInput.props.selectedIcao && typeof wptInput.props.selectedIcao.set === 'function') {
+                    if (typeof wptInput.props.selectedIcao.get !== 'function' || wptInput.props.selectedIcao.get() !== icao) {
+                        wptInput.props.selectedIcao.set(icao);
+                    }
+                }
+                wptInput._wtLoadReqId = (wptInput._wtLoadReqId || 0) + 1;
+                wptInput._wtPendingLoadIcao = icao;
+                wptInput._wtPendingLoadDone = true;
                 wptInput._wtPendingLoadPromise = Promise.resolve();
                 return wptInput._wtPendingLoadPromise;
             }
             if (typeof wptInput.store.loadIcaoData === 'function') {
-                wptInput._wtPendingLoadPromise = Promise.resolve(wptInput.store.loadIcaoData([icao])).catch(function () {});
-                return wptInput._wtPendingLoadPromise;
+                const reqId = (wptInput._wtLoadReqId || 0) + 1;
+                wptInput._wtLoadReqId = reqId;
+                wptInput._wtPendingLoadIcao = icao;
+                wptInput._wtPendingLoadDone = false;
+                const loadPromise = Promise.resolve(wptInput.store.loadIcaoData([icao]))
+                    .then(function () {
+                        if (wptInput._wtLoadReqId === reqId && isCommit) {
+                            try {
+                                if (wptInput.props && wptInput.props.selectedIcao && typeof wptInput.props.selectedIcao.set === 'function') {
+                                    if (typeof wptInput.props.selectedIcao.get !== 'function' || wptInput.props.selectedIcao.get() !== icao) {
+                                        wptInput.props.selectedIcao.set(icao);
+                                    }
+                                }
+                            } catch (e) {}
+                        }
+                    })
+                    .catch(function () {})
+                    .then(function () {
+                        if (wptInput._wtLoadReqId === reqId) {
+                            wptInput._wtPendingLoadDone = true;
+                        }
+                    });
+                wptInput._wtPendingLoadPromise = loadPromise;
+                return loadPromise;
+            }
+            if (wptInput.props && wptInput.props.selectedIcao && typeof wptInput.props.selectedIcao.set === 'function') {
+                wptInput.props.selectedIcao.set(icao);
             }
         } catch (e) {}
+        wptInput._wtPendingLoadDone = true;
         wptInput._wtPendingLoadPromise = Promise.resolve();
         return wptInput._wtPendingLoadPromise;
     }
@@ -1691,6 +2427,7 @@
         activeSubmenuState.items = [];
         activeSubmenuState.selectedIndex = -1;
         activeSubmenuState.scrollTop = 0;
+        activeSubmenuState.ownerViewKey = '';
         if (prevInput) {
             prevInput._wtSubmenuOpen = false;
         }
@@ -1711,6 +2448,9 @@
             ? (wptInput.props.selectedIcao.get() || '')
             : '';
         const savedRawText = typeof inputComp.getRawText === 'function' ? (inputComp.getRawText() || '') : '';
+        const ownerViewKey = (submenuViewService && submenuViewService.activeViewKey && typeof submenuViewService.activeViewKey.get === 'function')
+            ? String(submenuViewService.activeViewKey.get() || '')
+            : '';
 
         inputComp._wtParentWaypointInput = wptInput;
         inputComp._wtSubmenuOpen = true;
@@ -1724,6 +2464,7 @@
         activeSubmenuState.mod = mod;
         activeSubmenuState.savedIcao = savedIcao;
         activeSubmenuState.savedRawText = savedRawText;
+        activeSubmenuState.ownerViewKey = ownerViewKey;
         activeSubmenuState.tabIndex = 0;
 
         // Pre-warm Nearest in background right as submenu opens so switching to Tab 1 is instant
@@ -1735,7 +2476,7 @@
         activeSubmenuState.scrollTop = 0;
         if (initialItems.length > 0) {
             activeSubmenuState.selectedIndex = 0;
-            previewIcaoInWaypointInput(wptInput, initialItems[0].icao);
+            previewIcaoInWaypointInput(wptInput, initialItems[0].icao, false);
         } else {
             activeSubmenuState.selectedIndex = -1;
         }
@@ -1760,9 +2501,10 @@
         activeSubmenuState.scrollTop = 0;
         if (items.length > 0) {
             activeSubmenuState.selectedIndex = 0;
-            previewIcaoInWaypointInput(activeSubmenuState.wptInput, items[0].icao);
+            previewIcaoInWaypointInput(activeSubmenuState.wptInput, items[0].icao, false);
         } else {
             activeSubmenuState.selectedIndex = -1;
+            restoreSubmenuSavedPreview(activeSubmenuState.wptInput, activeSubmenuState.inputComp, activeSubmenuState.savedIcao, activeSubmenuState.savedRawText);
         }
         renderActiveSubmenuDom();
         publishSubmenuDiagnostics();
@@ -1792,19 +2534,20 @@
         } else if (nextIdx >= activeSubmenuState.scrollTop + SUBMENU_VISIBLE_ROWS) {
             activeSubmenuState.scrollTop = nextIdx - SUBMENU_VISIBLE_ROWS + 1;
         }
-        previewIcaoInWaypointInput(activeSubmenuState.wptInput, items[nextIdx].icao);
+        previewIcaoInWaypointInput(activeSubmenuState.wptInput, items[nextIdx].icao, false);
         renderActiveSubmenuDom();
         publishSubmenuDiagnostics();
         return true;
     }
 
-    function cancelSubmenuForInput(inputComp) {
+    function cancelSubmenuForInput(inputComp, skipDeactivate) {
         if (!activeSubmenuState.isOpen) {
             if (inputComp) {
                 inputComp._wtSubmenuOpen = false;
             }
             return true;
         }
+        const targetInput = inputComp || activeSubmenuState.inputComp;
         const wptInput = activeSubmenuState.wptInput;
         const savedIcao = activeSubmenuState.savedIcao;
         const savedRawText = activeSubmenuState.savedRawText;
@@ -1812,17 +2555,10 @@
         hideSubmenuInternal();
 
         if (wptInput) {
-            if (savedIcao) {
-                previewIcaoInWaypointInput(wptInput, savedIcao);
-            } else {
-                previewIcaoInWaypointInput(wptInput, '');
-                if (savedRawText && inputComp && typeof inputComp.setText === 'function') {
-                    inputComp.setText(savedRawText, 0, false);
-                }
-            }
+            restoreSubmenuSavedPreview(wptInput, targetInput, savedIcao, savedRawText);
         }
-        if (inputComp && inputComp.getIsActivated()) {
-            inputComp.deactivate();
+        if (!skipDeactivate && targetInput && typeof targetInput.getIsActivated === 'function' && targetInput.getIsActivated()) {
+            targetInput.deactivate();
         }
         return true;
     }
@@ -1831,21 +2567,26 @@
         if (!activeSubmenuState.isOpen) {
             return false;
         }
+        const targetInput = inputComp || activeSubmenuState.inputComp;
         const wptInput = activeSubmenuState.wptInput;
         const chosen = (activeSubmenuState.selectedIndex >= 0 && activeSubmenuState.selectedIndex < activeSubmenuState.items.length)
             ? activeSubmenuState.items[activeSubmenuState.selectedIndex]
             : null;
 
         if (!chosen || !wptInput) {
-            return cancelSubmenuForInput(inputComp);
+            return cancelSubmenuForInput(targetInput);
         }
 
         recordRecentIcao(chosen.icao);
-        const loadPromise = previewIcaoInWaypointInput(wptInput, chosen.icao);
+        const loadPromise = previewIcaoInWaypointInput(wptInput, chosen.icao, true);
+        const expectedReqId = wptInput._wtLoadReqId;
+        const acceptViewKey = (submenuViewService && submenuViewService.activeViewKey && typeof submenuViewService.activeViewKey.get === 'function')
+            ? String(submenuViewService.activeViewKey.get() || '')
+            : '';
 
         hideSubmenuInternal();
-        if (inputComp && inputComp.getIsActivated()) {
-            inputComp.deactivate();
+        if (targetInput && typeof targetInput.getIsActivated === 'function' && targetInput.getIsActivated()) {
+            targetInput.deactivate();
         }
 
         // In Waypoint Information Window (FPL), 1st ENT accepts identifier from submenu
@@ -1853,11 +2594,30 @@
         // In SelectApproach / SelectDepArr / DirectTo / WPT pages, ENT accepts and advances immediately.
         if (!wptInput._wtIsInsideWptInfo && typeof wptInput.onInputEnterPressed === 'function') {
             const curWpt = wptInput.store && wptInput.store.selectedWaypoint && wptInput.store.selectedWaypoint.get();
-            if (curWpt && curWpt.facility && curWpt.facility.get() && curWpt.facility.get().icao === chosen.icao) {
+            const curFac = curWpt && curWpt.facility && curWpt.facility.get();
+            if (curFac && curFac.icao === chosen.icao) {
                 wptInput.onInputEnterPressed();
             } else {
                 loadPromise.then(function () {
-                    wptInput.onInputEnterPressed();
+                    try {
+                        if (wptInput._wtLoadReqId !== expectedReqId) {
+                            return;
+                        }
+                        if (acceptViewKey && submenuViewService && submenuViewService.activeViewKey && typeof submenuViewService.activeViewKey.get === 'function') {
+                            if (String(submenuViewService.activeViewKey.get() || '') !== acceptViewKey) {
+                                return;
+                            }
+                        }
+                        if (targetInput && typeof targetInput.getIsFocused === 'function' && !targetInput.getIsFocused()) {
+                            return;
+                        }
+                        const loadedWpt = wptInput.store && wptInput.store.selectedWaypoint && wptInput.store.selectedWaypoint.get();
+                        const loadedFac = loadedWpt && loadedWpt.facility && loadedWpt.facility.get();
+                        if (!loadedFac || loadedFac.icao !== chosen.icao) {
+                            return;
+                        }
+                        wptInput.onInputEnterPressed();
+                    } catch (e) {}
                 });
             }
         }
@@ -1877,15 +2637,31 @@
         try {
             if (fms.flightPlanner && typeof fms.flightPlanner.onEvent === 'function') {
                 fms.flightPlanner.onEvent('fplOriginDestChanged').handle(function (evt) {
-                    if (evt && evt.airport) {
-                        recordRecentIcao(evt.airport);
+                    const ODCT = sdk.OriginDestChangeType || {};
+                    const originAdded = ODCT.OriginAdded !== undefined ? ODCT.OriginAdded : 0;
+                    const destAdded = ODCT.DestinationAdded !== undefined ? ODCT.DestinationAdded : 2;
+                    if (evt && evt.airport && (evt.type === originAdded || evt.type === destAdded)) {
+                        recordRecentFromFplEvent(evt.airport);
                     }
                     publishFlightPlanDiagnostics();
                 });
                 fms.flightPlanner.onEvent('fplLegChange').handle(function (evt) {
                     const LET = sdk.LegEventType || {};
+                    const FPST = sdk.FlightPlanSegmentType || {};
                     if (evt && (LET.Added === undefined || evt.type === LET.Added) && evt.leg && evt.leg.leg && evt.leg.leg.fixIcao) {
-                        recordRecentIcao(evt.leg.leg.fixIcao);
+                        let isProcedureSeg = false;
+                        if (typeof evt.segmentIndex === 'number') {
+                            const fp = (typeof evt.planIndex === 'number' && typeof fms.hasFlightPlan === 'function' && fms.hasFlightPlan(evt.planIndex))
+                                ? fms.getFlightPlan(evt.planIndex)
+                                : ((typeof fms.hasPrimaryFlightPlan === 'function' && fms.hasPrimaryFlightPlan()) ? fms.getPrimaryFlightPlan() : null);
+                            const seg = (fp && typeof fp.tryGetSegment === 'function') ? fp.tryGetSegment(evt.segmentIndex) : null;
+                            if (seg && (seg.segmentType === FPST.Departure || seg.segmentType === FPST.Arrival || seg.segmentType === FPST.Approach)) {
+                                isProcedureSeg = true;
+                            }
+                        }
+                        if (!isProcedureSeg) {
+                            recordRecentFromFplEvent(evt.leg.leg.fixIcao);
+                        }
                     }
                     publishFlightPlanDiagnostics();
                 });
@@ -1923,6 +2699,8 @@
                     if (typeof WptInfoCls.prototype.onViewOpened === 'function') {
                         const origOnViewOpened = WptInfoCls.prototype.onViewOpened;
                         WptInfoCls.prototype.onViewOpened = function () {
+                            this._wtViewClosed = false;
+                            this._wtDeferredEnterInFlight = false;
                             const res = origOnViewOpened.apply(this, arguments);
                             if (Date.now() < autoOpenSubmenuUntil) {
                                 autoOpenSubmenuUntil = 0;
@@ -1944,10 +2722,48 @@
                     if (typeof WptInfoCls.prototype.onViewClosed === 'function') {
                         const origOnViewClosed = WptInfoCls.prototype.onViewClosed;
                         WptInfoCls.prototype.onViewClosed = function () {
+                            this._wtViewClosed = true;
+                            this._wtDeferredEnterInFlight = false;
                             if (activeSubmenuState.isOpen && activeSubmenuState.wptInput === this._wtWaypointInputInstance) {
-                                hideSubmenuInternal();
+                                cancelSubmenuForInput(activeSubmenuState.inputComp, true);
                             }
                             return origOnViewClosed.apply(this, arguments);
+                        };
+                    }
+
+                    const enterMethodName = typeof WptInfoCls.prototype.onEnterPressed === 'function'
+                        ? 'onEnterPressed'
+                        : (typeof WptInfoCls.prototype.onEnter === 'function' ? 'onEnter' : null);
+                    if (enterMethodName) {
+                        const origWptInfoEnter = WptInfoCls.prototype[enterMethodName];
+                        WptInfoCls.prototype[enterMethodName] = function () {
+                            const wptInput = this._wtWaypointInputInstance;
+                            if (wptInput && wptInput._wtPendingLoadPromise && !wptInput._wtPendingLoadDone) {
+                                if (this._wtDeferredEnterInFlight) {
+                                    return true;
+                                }
+                                this._wtDeferredEnterInFlight = true;
+                                const self = this;
+                                const args = arguments;
+                                const expectedIcao = wptInput._wtPendingLoadIcao;
+                                const expectedReqId = wptInput._wtLoadReqId;
+                                wptInput._wtPendingLoadPromise.then(function () {
+                                    self._wtDeferredEnterInFlight = false;
+                                    try {
+                                        if (self._wtViewClosed || wptInput._wtLoadReqId !== expectedReqId) {
+                                            return;
+                                        }
+                                        const curWpt = wptInput.store && wptInput.store.selectedWaypoint && wptInput.store.selectedWaypoint.get();
+                                        const curFac = curWpt && curWpt.facility && curWpt.facility.get();
+                                        if (expectedIcao && (!curFac || curFac.icao !== expectedIcao)) {
+                                            return;
+                                        }
+                                        origWptInfoEnter.apply(self, args);
+                                    } catch (e) {}
+                                });
+                                return true;
+                            }
+                            return origWptInfoEnter.apply(this, arguments);
                         };
                     }
                 }
@@ -2003,6 +2819,20 @@
                             return origEnterPressed.apply(this, arguments);
                         };
                     }
+
+                    const wptKbMethods = ['handleKeyboardClicked', 'activateKeyboardInput'];
+                    for (let k = 0; k < wptKbMethods.length; k++) {
+                        const mName = wptKbMethods[k];
+                        if (typeof WptInputCls.prototype[mName] === 'function') {
+                            const origKbFn = WptInputCls.prototype[mName];
+                            WptInputCls.prototype[mName] = function () {
+                                if (activeSubmenuState.isOpen && activeSubmenuState.wptInput === this) {
+                                    cancelSubmenuForInput(activeSubmenuState.inputComp);
+                                }
+                                return origKbFn.apply(this, arguments);
+                            };
+                        }
+                    }
                 }
 
                 // 3. Patch InputComponent for counter-clockwise submenu activation & controls
@@ -2039,7 +2869,7 @@
                     const origOnDeactivated = InputCls.prototype.onDeactivated;
                     InputCls.prototype.onDeactivated = function () {
                         if (this._wtSubmenuOpen || (activeSubmenuState.isOpen && activeSubmenuState.inputComp === this)) {
-                            hideSubmenuInternal();
+                            cancelSubmenuForInput(this, true);
                         }
                         return origOnDeactivated.apply(this, arguments);
                     };
@@ -2099,10 +2929,74 @@
 
                     const origInteraction = InputCls.prototype.onInteractionEvent;
                     InputCls.prototype.onInteractionEvent = function (evt) {
-                        if (this._wtSubmenuOpen && mod.FmsHEvent && evt === mod.FmsHEvent.UPPER_PUSH) {
-                            return cancelSubmenuForInput(this);
+                        if (this._wtSubmenuOpen) {
+                            if (mod.FmsHEvent && evt === mod.FmsHEvent.UPPER_PUSH) {
+                                return cancelSubmenuForInput(this);
+                            }
+                            if (typeof evt === 'string' && (evt.indexOf('InsertCharacter') >= 0 || evt.indexOf('ApplyBackSpace') >= 0)) {
+                                cancelSubmenuForInput(this);
+                            }
                         }
                         return origInteraction.apply(this, arguments);
+                    };
+
+                    const inputKbMethods = [
+                        'handleKeyboardClicked', 'activateKeyboardInput',
+                        'InsertCharacter', 'insertCharacter', 'onInsertCharacter',
+                        'ApplyBackSpace', 'applyBackSpace', 'onApplyBackSpace'
+                    ];
+                    for (let k = 0; k < inputKbMethods.length; k++) {
+                        const mName = inputKbMethods[k];
+                        if (typeof InputCls.prototype[mName] === 'function') {
+                            const origKbFn = InputCls.prototype[mName];
+                            const keepActivated = (mName === 'activateKeyboardInput');
+                            InputCls.prototype[mName] = function () {
+                                if (this._wtSubmenuOpen || (activeSubmenuState.isOpen && activeSubmenuState.inputComp === this)) {
+                                    cancelSubmenuForInput(this, keepActivated);
+                                    if (keepActivated && typeof origOnActivated === 'function') {
+                                        origOnActivated.call(this);
+                                    }
+                                }
+                                return origKbFn.apply(this, arguments);
+                            };
+                        }
+                    }
+                }
+
+                // 3B. Close submenu cleanly on procedure sub-view switches & MFDInformationPage UPPER_PUSH
+                const MfdSelAppr = mod.MFDSelectApproach;
+                if (MfdSelAppr && MfdSelAppr.prototype && !MfdSelAppr.prototype._wtWptSubmenuClosePatched && typeof MfdSelAppr.prototype.deactivate === 'function') {
+                    MfdSelAppr.prototype._wtWptSubmenuClosePatched = true;
+                    const origMfdSelApprDeact = MfdSelAppr.prototype.deactivate;
+                    MfdSelAppr.prototype.deactivate = function () {
+                        if (activeSubmenuState.isOpen) {
+                            cancelSubmenuForInput(activeSubmenuState.inputComp);
+                        }
+                        return origMfdSelApprDeact.apply(this, arguments);
+                    };
+                }
+
+                const MfdSelProcPage = mod.MFDSelectProcedurePage;
+                if (MfdSelProcPage && MfdSelProcPage.prototype && !MfdSelProcPage.prototype._wtWptSubmenuClosePatched && typeof MfdSelProcPage.prototype._setActiveProcedureType === 'function') {
+                    MfdSelProcPage.prototype._wtWptSubmenuClosePatched = true;
+                    const origSetProcType = MfdSelProcPage.prototype._setActiveProcedureType;
+                    MfdSelProcPage.prototype._setActiveProcedureType = function () {
+                        if (activeSubmenuState.isOpen) {
+                            cancelSubmenuForInput(activeSubmenuState.inputComp);
+                        }
+                        return origSetProcType.apply(this, arguments);
+                    };
+                }
+
+                const MfdInfoPage = mod.MFDInformationPage;
+                if (MfdInfoPage && MfdInfoPage.prototype && !MfdInfoPage.prototype._wtWptSubmenuClosePatched && typeof MfdInfoPage.prototype.processHEvent === 'function') {
+                    MfdInfoPage.prototype._wtWptSubmenuClosePatched = true;
+                    const origInfoHEvt = MfdInfoPage.prototype.processHEvent;
+                    MfdInfoPage.prototype.processHEvent = function (evt) {
+                        if (activeSubmenuState.isOpen && mod.FmsHEvent && evt === mod.FmsHEvent.UPPER_PUSH) {
+                            cancelSubmenuForInput(activeSubmenuState.inputComp);
+                        }
+                        return origInfoHEvt.apply(this, arguments);
                     };
                 }
 
@@ -2118,6 +3012,32 @@
                         }
                         if (this.props && this.props.onUpperKnobDec) {
                             return origCtrlUpperDec.call(this, source);
+                        }
+                        // Populated Origin/Destination airport rows open SetRunway, not WptInfo
+                        const isDepRow = !!(mod.FPLDeparture && (this instanceof mod.FPLDeparture))
+                            || !!(this.constructor && this.constructor.name === 'FPLDeparture');
+                        const isDestRow = !!(mod.FPLDestination && (this instanceof mod.FPLDestination))
+                            || !!(this.constructor && this.constructor.name === 'FPLDestination');
+                        if (isDepRow || isDestRow) {
+                            let isPopulatedOrigDest = false;
+                            try {
+                                const fmsRef = (this.props && this.props.fms) || submenuFms;
+                                if (fmsRef && typeof fmsRef.hasPrimaryFlightPlan === 'function' && fmsRef.hasPrimaryFlightPlan()) {
+                                    const fp = fmsRef.getPrimaryFlightPlan();
+                                    if ((isDepRow && fp && fp.originAirport) || (isDestRow && fp && fp.destinationAirport)) {
+                                        isPopulatedOrigDest = true;
+                                    }
+                                }
+                                if (!isPopulatedOrigDest && this.fixEl && this.fixEl.instance && typeof this.fixEl.instance.textContent === 'string') {
+                                    const txt = this.fixEl.instance.textContent.replace(/[_\s-]/g, '');
+                                    if (txt.length > 0) {
+                                        isPopulatedOrigDest = true;
+                                    }
+                                }
+                            } catch (e) {}
+                            if (isPopulatedOrigDest) {
+                                return origCtrlUpperDec.call(this, source);
+                            }
                         }
                         const isFplRow = !!(mod.FPLEmptyRow && (this instanceof mod.FPLEmptyRow))
                             || !!(this.fixEl && this.highlightElementRef && this.props && typeof this.props.onUpperKnobInc === 'function');
@@ -2163,10 +3083,16 @@
             if (vs.activeViewKey && typeof vs.activeViewKey.sub === 'function') {
                 const viewVar = isMfdContext ? 'L:CT182T_MFD_VIEW_CODE' : 'L:CT182T_PFD_VIEW_CODE';
                 vs.activeViewKey.sub(function (key) {
-                    if (activeSubmenuState.isOpen && activeSubmenuState.inputComp && !activeSubmenuState.inputComp.getIsFocused()) {
-                        hideSubmenuInternal();
-                    }
                     const k = String(key || '');
+                    if (activeSubmenuState.isOpen) {
+                        const viewChanged = k !== activeSubmenuState.ownerViewKey;
+                        const lostFocus = activeSubmenuState.inputComp
+                            && typeof activeSubmenuState.inputComp.getIsFocused === 'function'
+                            && !activeSubmenuState.inputComp.getIsFocused();
+                        if (viewChanged || lostFocus) {
+                            cancelSubmenuForInput(activeSubmenuState.inputComp);
+                        }
+                    }
                     let code = 0;
                     if (k === '' || k === 'NavMapPage') code = 0;
                     else if (k === 'FPLCatalogPage') code = 10;
@@ -2220,6 +3146,19 @@
                         planeLon = pos.long;
                     }
                 });
+                const dismissForControlPad = function () {
+                    if (activeSubmenuState.isOpen) {
+                        cancelSubmenuForInput(activeSubmenuState.inputComp);
+                    }
+                };
+                sub.on('InsertCharacter').handle(dismissForControlPad);
+                sub.on('ApplyBackSpace').handle(dismissForControlPad);
+                sub.on('hEvent').handle(function (evt) {
+                    if (activeSubmenuState.isOpen && typeof evt === 'string'
+                        && (evt.indexOf('InsertCharacter') >= 0 || evt.indexOf('ApplyBackSpace') >= 0)) {
+                        cancelSubmenuForInput(activeSubmenuState.inputComp);
+                    }
+                });
             } catch (e) {}
 
             // Pre-warm Nearest Airports session shortly after boot so Nearest tab is populated immediately
@@ -2231,8 +3170,8 @@
             }
         }
 
-        // Lightweight SimConnect H-Event bridge for automated PFD/MFD verification
-        if (binder.bus && !dbgBridgeStarted && typeof setInterval === 'function' && typeof SimVar !== 'undefined') {
+        // Lightweight SimConnect H-Event bridge for automated PFD/MFD verification (gated in normal flight)
+        if (binder.bus && !dbgBridgeStarted && typeof setTimeout === 'function' && typeof SimVar !== 'undefined') {
             dbgBridgeStarted = true;
             const cmdVar = isMfdContext ? 'L:CT182T_DBG_MFD_HEVT' : 'L:CT182T_DBG_PFD_HEVT';
             const pfx = isMfdContext ? 'AS1000_MFD_' : 'AS1000_PFD_';
@@ -2278,27 +3217,50 @@
                 }
                 safeSetSimVar('L:CT182T_DBG_MFD_SPLASH', 'Number', 2);
             }
-            setInterval(function () {
+            let lastHevtSeq = 0;
+            let dbgFastUntil = 0;
+            let splashDismissed = !isMfdContext;
+            let lastSplashVal = isMfdContext ? 2 : -1;
+            const dbgStartMs = Date.now();
+            const pollDbgBridge = function () {
+                const now = Date.now();
                 try {
-                    if (isMfdContext && typeof document !== 'undefined') {
+                    if (isMfdContext && !splashDismissed && typeof document !== 'undefined') {
                         const cfm = document.querySelector('.startup-confirm-screen');
                         const wrap = cfm && cfm.parentElement;
                         let splash = 0;
                         if (wrap && wrap.classList && !wrap.classList.contains('hidden')) {
                             splash = (cfm.classList && cfm.classList.contains('hidden')) ? 2 : 1;
                         }
-                        SimVar.SetSimVarValue('L:CT182T_DBG_MFD_SPLASH', 'Number', splash);
+                        if (splash !== lastSplashVal) {
+                            lastSplashVal = splash;
+                            SimVar.SetSimVarValue('L:CT182T_DBG_MFD_SPLASH', 'Number', splash);
+                        }
+                        if (splash === 0 && (cfm || (now - dbgStartMs) > 15000)) {
+                            splashDismissed = true;
+                        }
                     }
-                    const cmd = Math.round(Number(SimVar.GetSimVarValue(cmdVar, 'Number') || 0));
-                    if (cmd > 0) {
-                        SimVar.SetSimVarValue(cmdVar, 'Number', 0);
-                        const suffix = evtSuffixes[cmd];
-                        if (suffix && binder.bus) {
-                            binder.bus.getPublisher().pub('hEvent', pfx + suffix, false, false);
+                    const seq = Math.round(Number(SimVar.GetSimVarValue('L:CT182T_DBG_HEVT_SEQ', 'Number') || 0));
+                    const seqChanged = (seq !== lastHevtSeq);
+                    if (seqChanged) {
+                        lastHevtSeq = seq;
+                        dbgFastUntil = now + 10000;
+                    }
+                    if (seqChanged || seq > 0 || now < dbgFastUntil) {
+                        const cmd = Math.round(Number(SimVar.GetSimVarValue(cmdVar, 'Number') || 0));
+                        if (cmd > 0) {
+                            dbgFastUntil = now + 10000;
+                            SimVar.SetSimVarValue(cmdVar, 'Number', 0);
+                            const suffix = evtSuffixes[cmd];
+                            if (suffix && binder.bus) {
+                                binder.bus.getPublisher().pub('hEvent', pfx + suffix, false, false);
+                            }
                         }
                     }
                 } catch (e) {}
-            }, 60);
+                setTimeout(pollDbgBridge, (now < dbgFastUntil) ? 60 : 500);
+            };
+            setTimeout(pollDbgBridge, 250);
         }
     }
 
@@ -2331,6 +3293,9 @@
     let baroDescAlertActive = false;
     let wasAboveTransAlt = false;
     let arrivalAlertActiveForDest = '';
+    let arrivalArmedForDest = '';
+    let arrivalArmedDestIcao = '';
+    let arrivalAirborneTicks = 0;
 
     function resolveLegIndexesInPrimaryPlan(legDef) {
         if (!legDef || !submenuFms || typeof submenuFms.hasPrimaryFlightPlan !== 'function' || !submenuFms.hasPrimaryFlightPlan()) {
@@ -2455,18 +3420,99 @@
                 }
             } catch (e) {}
 
-            const pposFac = registerUserFacilityInRepo('PPOS', pos.lat, pos.lon, true, 'PRESENT POS');
-            submenuFms.createDirectToRandom(pposFac, magCourse);
             const garmin = window.garminsdk;
             const dtoPlanIdx = (garmin && garmin.Fms && garmin.Fms.DTO_RANDOM_PLAN_INDEX !== undefined)
                 ? garmin.Fms.DTO_RANDOM_PLAN_INDEX
                 : 1;
-            const holdView = submenuViewService.open('HoldAt', false);
-            if (holdView && typeof holdView.setInput === 'function') {
-                holdView.setInput({ segmentIndex: 0, legIndex: 2, planIndex: dtoPlanIdx });
-                if (holdView.store && holdView.store.course) {
-                    holdView.store.course.set(magCourse);
+
+            // Snapshot previous FMS plan / active leg so cancelling HoldAt with CLR restores navigation cleanly
+            const prevActivePlanIndex = (submenuFms.flightPlanner && typeof submenuFms.flightPlanner.activePlanIndex === 'number')
+                ? submenuFms.flightPlanner.activePlanIndex
+                : 0;
+            let prevPrimaryActiveLeg = -1;
+            let prevDtoTargetFac = null;
+            let prevDtoCourse = undefined;
+            try {
+                if (typeof submenuFms.hasPrimaryFlightPlan === 'function' && submenuFms.hasPrimaryFlightPlan()) {
+                    const pPlan = submenuFms.getPrimaryFlightPlan();
+                    if (pPlan && typeof pPlan.activeLateralLeg === 'number') {
+                        prevPrimaryActiveLeg = pPlan.activeLateralLeg;
+                    }
                 }
+                if (prevActivePlanIndex === dtoPlanIdx && typeof submenuFms.getFlightPlan === 'function') {
+                    const existingDtoPlan = submenuFms.getFlightPlan(dtoPlanIdx);
+                    const dtoLeg = existingDtoPlan && existingDtoPlan.tryGetLeg ? existingDtoPlan.tryGetLeg(2) : null;
+                    if (dtoLeg && dtoLeg.leg && dtoLeg.leg.fixIcao) {
+                        if (typeof facilityDirectory !== 'undefined' && facilityDirectory.has(dtoLeg.leg.fixIcao)) {
+                            prevDtoTargetFac = facilityDirectory.get(dtoLeg.leg.fixIcao).rawFacility || null;
+                        }
+                        if (dtoLeg.leg.course > 0) {
+                            prevDtoCourse = dtoLeg.leg.course;
+                        }
+                    }
+                }
+            } catch (e) {}
+
+            const restorePreviousNav = function () {
+                try {
+                    if (prevActivePlanIndex === dtoPlanIdx && prevDtoTargetFac) {
+                        submenuFms.createDirectToRandom(prevDtoTargetFac, prevDtoCourse);
+                        return;
+                    }
+                    if (typeof submenuFms.cancelDirectTo === 'function') {
+                        submenuFms.cancelDirectTo();
+                    } else if (submenuFms.flightPlanner && typeof submenuFms.flightPlanner.setActivePlanIndex === 'function') {
+                        submenuFms.flightPlanner.setActivePlanIndex(prevActivePlanIndex);
+                    }
+                    if (prevActivePlanIndex === 0 && prevPrimaryActiveLeg >= 0 && typeof submenuFms.hasPrimaryFlightPlan === 'function' && submenuFms.hasPrimaryFlightPlan()) {
+                        const pPlan = submenuFms.getPrimaryFlightPlan();
+                        if (pPlan && prevPrimaryActiveLeg < pPlan.length && pPlan.activeLateralLeg !== prevPrimaryActiveLeg) {
+                            if (typeof pPlan.setLateralLeg === 'function') {
+                                pPlan.setLateralLeg(prevPrimaryActiveLeg);
+                            }
+                            if (typeof pPlan.calculate === 'function') {
+                                pPlan.calculate(0);
+                            }
+                        }
+                    }
+                } catch (e) {}
+            };
+
+            const pposFac = registerUserFacilityInRepo('PPOS', pos.lat, pos.lon, true, 'PRESENT POS');
+            submenuFms.createDirectToRandom(pposFac, magCourse);
+            const holdView = submenuViewService.open('HoldAt', false);
+            if (!holdView || typeof holdView.setInput !== 'function') {
+                restorePreviousNav();
+                return false;
+            }
+            holdView.setInput({ segmentIndex: 0, legIndex: 2, planIndex: dtoPlanIdx });
+            if (holdView.store && holdView.store.course) {
+                holdView.store.course.set(magCourse);
+            }
+            if (holdView.onClose && typeof holdView.onClose.on === 'function') {
+                const onHoldClose = function () {
+                    try {
+                        if (typeof holdView.onClose.off === 'function') {
+                            holdView.onClose.off(onHoldClose);
+                        }
+                        let holdLoaded = false;
+                        try {
+                            const dtoPlan = typeof submenuFms.getFlightPlan === 'function' ? submenuFms.getFlightPlan(dtoPlanIdx) : null;
+                            if (dtoPlan && typeof dtoPlan.legs === 'function') {
+                                for (const ld of dtoPlan.legs()) {
+                                    if (ld && ld.leg && isHoldLegType(ld.leg.type)) {
+                                        holdLoaded = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        } catch (e) {}
+                        if (!holdLoaded) {
+                            restorePreviousNav();
+                        }
+                    } catch (e) {}
+                };
+                holdView.onClose.on(onHoldClose);
             }
             return true;
         } catch (e) {
@@ -2551,8 +3597,32 @@
                     if (typeof origClosed === 'function') {
                         mod.MFDFPL.prototype.onViewClosed = function () {
                             lastMfdFplSelectedLeg = null;
+                            focusedFplFixCtrl = null;
                             lastFocusedFplFixCtrl = null;
                             return origClosed.apply(this, arguments);
+                        };
+                    }
+                }
+
+                // Clear cached PFD FPL fix focus when PFD FPL view closes or cursor turns OFF
+                if (mod.FPL && mod.FPL.prototype && !mod.FPL.prototype._wtPfdFplFocusCleanPatched) {
+                    mod.FPL.prototype._wtPfdFplFocusCleanPatched = true;
+                    const origPfdFplClosed = mod.FPL.prototype.onViewClosed;
+                    mod.FPL.prototype.onViewClosed = function () {
+                        focusedFplFixCtrl = null;
+                        lastFocusedFplFixCtrl = null;
+                        if (typeof origPfdFplClosed === 'function') {
+                            return origPfdFplClosed.apply(this, arguments);
+                        }
+                    };
+                    const origPfdFplSetScroll = mod.FPL.prototype.setScrollEnabled;
+                    if (typeof origPfdFplSetScroll === 'function') {
+                        mod.FPL.prototype.setScrollEnabled = function (enabled) {
+                            if (!enabled) {
+                                focusedFplFixCtrl = null;
+                                lastFocusedFplFixCtrl = null;
+                            }
+                            return origPfdFplSetScroll.apply(this, arguments);
                         };
                     }
                 }
@@ -2654,6 +3724,13 @@
                 const HdrDest = mod.FPLHeaderDestination;
                 if (HdrDest && HdrDest.prototype && !HdrDest.prototype._wtHdrPatched) {
                     HdrDest.prototype._wtHdrPatched = true;
+                    const isDestApproachLoaded = function (p) {
+                        const garmin = window.garminsdk;
+                        if (garmin && garmin.FmsUtils && typeof garmin.FmsUtils.isApproachLoaded === 'function') {
+                            return !!garmin.FmsUtils.isApproachLoaded(p);
+                        }
+                        return !!(p && p.procedureDetails && p.procedureDetails.approachIndex >= 0);
+                    };
                     const handleDestHdrKnob = function (hdr, openSubmenu) {
                         const fms = hdr.props && hdr.props.fms;
                         const vs = submenuViewService;
@@ -2678,7 +3755,7 @@
                             });
                             return true;
                         }
-                        if (plan.procedureDetails.arrivalIndex < 0 && plan.procedureDetails.approachIndex < 0 && hdr.props.facilities && hdr.props.facilities.destinationFacility) {
+                        if (plan.procedureDetails.arrivalIndex < 0 && !isDestApproachLoaded(plan) && hdr.props.facilities && hdr.props.facilities.destinationFacility) {
                             vs.open('SetRunway', true).setInput(hdr.props.facilities.destinationFacility).onAccept.on(function (s2, rwy) {
                                 fms.setDestination(hdr.props.facilities.destinationFacility, rwy);
                             });
@@ -2695,7 +3772,7 @@
                         if (!fms || !vs) return false;
                         const plan = fms.getFlightPlan();
                         const dest = plan && plan.destinationAirport;
-                        if (dest && plan.procedureDetails.arrivalIndex < 0 && plan.procedureDetails.approachIndex < 0) {
+                        if (dest && plan.procedureDetails.arrivalIndex < 0 && !isDestApproachLoaded(plan)) {
                             vs.open('MessageDialog', true).setInput({
                                 inputString: 'Remove ' + sdk.ICAO.getIdent(dest).trim() + '?',
                                 hasRejectButton: true
@@ -2814,6 +3891,11 @@
                                 grpRef.instance.focus(sdk.FocusPosition.First);
                             }
                         };
+                        let pushedEmptyMenu = false;
+                        if (self.props && self.props.menuSystem && typeof self.props.menuSystem.pushMenu === 'function') {
+                            self.props.menuSystem.pushMenu('empty');
+                            pushedEmptyMenu = true;
+                        }
                         const dialog = self.props.viewService.open('PageMenuDialog');
                         dialog.setMenuItems([
                             {
@@ -2853,6 +3935,15 @@
                                 action: function () { openProcedureViewForType('ARRIVAL', airport); }
                             }
                         ]);
+                        if (pushedEmptyMenu && dialog && dialog.onClose && typeof dialog.onClose.on === 'function') {
+                            const onDlgClose = function () {
+                                try {
+                                    if (typeof dialog.onClose.off === 'function') dialog.onClose.off(onDlgClose);
+                                    self.props.menuSystem.back();
+                                } catch (e) {}
+                            };
+                            dialog.onClose.on(onDlgClose);
+                        }
                         return true;
                     };
                 }
@@ -3094,9 +4185,11 @@
                         lastComLongSwapMs = now;
                         try {
                             if (typeof SimVar !== 'undefined') {
-                                SimVar.SetSimVarValue('K:COM_STBY_RADIO_SET_HZ', 'Hz', 121500000).then(function () {
-                                    SimVar.SetSimVarValue('K:COM1_RADIO_SWAP', 'Number', 0);
-                                });
+                                // Garmin 190-02177-00: Long-hold COM transfer tunes COM1 active directly to 121.500 MHz
+                                // (preserving COM1 standby) and selects COM1 for TX/RX.
+                                SimVar.SetSimVarValue('K:COM_RADIO_SET_HZ', 'Hz', 121500000);
+                                SimVar.SetSimVarValue('K:COM1_TRANSMIT_SELECT', 'Number', 1);
+                                SimVar.SetSimVarValue('K:COM1_RECEIVE_SELECT', 'Number', 1);
                                 safeSetSimVar('L:CT182T_DBG_EMERG_1215', 'Number', 1);
                             }
                         } catch (e) {}
@@ -3148,20 +4241,43 @@
                             }
 
                             // 2. Arrival Alert (within 1.0 NM of destination airport)
-                            if (arrivalAlertEnabled && submenuFms && typeof submenuFms.hasPrimaryFlightPlan === 'function' && submenuFms.hasPrimaryFlightPlan()) {
-                                const plan = submenuFms.getPrimaryFlightPlan();
-                                const destIcao = plan.destinationAirport || '';
-                                if (!destIcao && arrivalAlertActiveForDest) {
+                            const onGndNow = Number(SimVar.GetSimVarValue('SIM ON GROUND', 'Bool')) > 0;
+                            if (onGndNow) {
+                                arrivalAirborneTicks = 0;
+                                arrivalArmedForDest = '';
+                                if (arrivalAlertActiveForDest) {
                                     arrivalAlertActiveForDest = '';
                                     pub.pub('alerts_remove', 'wt-arrival-alert', true, false);
-                                } else if (destIcao && submenuFms.facLoader) {
+                                }
+                            } else if (arrivalAlertEnabled && submenuFms && typeof submenuFms.hasPrimaryFlightPlan === 'function' && submenuFms.hasPrimaryFlightPlan()) {
+                                arrivalAirborneTicks++;
+                                const plan = submenuFms.getPrimaryFlightPlan();
+                                const destIcao = plan.destinationAirport || '';
+                                const origIcao = plan.originAirport || '';
+                                if (arrivalAlertActiveForDest && arrivalAlertActiveForDest !== destIcao) {
+                                    arrivalAlertActiveForDest = '';
+                                    pub.pub('alerts_remove', 'wt-arrival-alert', true, false);
+                                }
+                                if (arrivalArmedDestIcao !== destIcao) {
+                                    arrivalArmedDestIcao = destIcao;
+                                    arrivalArmedForDest = '';
+                                }
+                                if (destIcao && submenuFms.facLoader) {
                                     const pos = getPlaneCoordinates();
-                                    const onGnd = Number(SimVar.GetSimVarValue('SIM ON GROUND', 'Bool'));
-                                    if (pos && !onGnd) {
+                                    if (pos) {
+                                        const isRoundTrip = Boolean(origIcao && origIcao === destIcao);
                                         submenuFms.facLoader.getFacility(sdk.FacilityType.Airport, destIcao).then(function (fac) {
                                             if (!fac) return;
+                                            if (Number(SimVar.GetSimVarValue('SIM ON GROUND', 'Bool')) > 0) return;
+                                            const curPlan = submenuFms.hasPrimaryFlightPlan() ? submenuFms.getPrimaryFlightPlan() : null;
+                                            if (!curPlan || curPlan.destinationAirport !== destIcao) return;
                                             const distNm = computeDistanceRad(pos.lat, pos.lon, fac.lat, fac.lon) * (180 / Math.PI) * 60;
-                                            if (distNm <= 1.0 && arrivalAlertActiveForDest !== destIcao) {
+                                            // Distance hysteresis: arm only after departing > 3.0 NM from destination
+                                            // (or >30s airborne on non-round-trip flights) to prevent takeoff false-triggers
+                                            if (distNm > 3.0 || (!isRoundTrip && arrivalAirborneTicks >= 15)) {
+                                                arrivalArmedForDest = destIcao;
+                                            }
+                                            if (distNm <= 1.0 && arrivalArmedForDest === destIcao && arrivalAlertActiveForDest !== destIcao) {
                                                 arrivalAlertActiveForDest = destIcao;
                                                 pub.pub('alerts_push', {
                                                     key: 'wt-arrival-alert',
@@ -3175,6 +4291,9 @@
                                         }).catch(function () {});
                                     }
                                 }
+                            } else if (arrivalAlertActiveForDest) {
+                                arrivalAlertActiveForDest = '';
+                                pub.pub('alerts_remove', 'wt-arrival-alert', true, false);
                             }
                         } catch (e) {}
                     }, 2000);
@@ -3201,12 +4320,29 @@
     // =========================================================================
 
     const USER_WPTS_STORAGE_KEY = 'WTG1000_NXI_USER_WPTS_V1';
+    const USER_WPTS_CHUNK_CNT_KEY = 'WTG1000_NXI_USER_WPTS_V1_CNT';
+    const USER_WPTS_CHUNK_PREFIX = 'WTG1000_NXI_USER_WPTS_V1_';
+    const USER_WPTS_CHUNK_MAX_CHARS = 1800;
     const TEMP_USER_WPTS_STORAGE_KEY = 'WTG1000_NXI_TEMP_USER_WPTS_V1';
     const STORED_FPLS_STORAGE_KEY = 'WTG1000_NXI_STORED_FPLS_V1';
     const STORED_FPLS_INDEX_KEY = 'WTG1000_NXI_STORED_FPLS_IDX_V1';
     const STORED_FPL_ITEM_PREFIX = 'WTG1000_NXI_STORED_FPL_';
     let storedFplIdSeq = 0;
+    let activeCatalogPage = null;
+    let activeUserWptPage = null;
+    let activeNearestUserWptsPage = null;
+    let activeComTuningIndex = 1;
+    let _wtActivatingStoredFpl = false;
     const facilityDirectory = new Map(); // icao -> { icao, ident, name, nameUpper, city, cityUpper, lat, lon, facType, frequencies, runways }
+
+    function escapeHtmlText(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
 
     function cleanTranslatedStr(raw) {
         if (!raw || typeof raw !== 'string') {
@@ -3310,6 +4446,36 @@
         return ((Math.atan2(y, x) * toDeg) + 360) % 360;
     }
 
+    function trueBearingToMagnetic(trueDeg, lat, lon) {
+        try {
+            if (sdk && sdk.MagVar && typeof sdk.MagVar.trueToMagnetic === 'function' && isFinite(lat) && isFinite(lon)) {
+                return ((sdk.MagVar.trueToMagnetic(trueDeg, lat, lon) % 360) + 360) % 360;
+            }
+            if (typeof SimVar !== 'undefined') {
+                const mv = Number(SimVar.GetSimVarValue('MAGVAR', 'degrees'));
+                if (isFinite(mv)) {
+                    return (((trueDeg - mv) % 360) + 360) % 360;
+                }
+            }
+        } catch (e) {}
+        return ((trueDeg % 360) + 360) % 360;
+    }
+
+    function magneticBearingToTrue(magDeg, lat, lon) {
+        try {
+            if (sdk && sdk.MagVar && typeof sdk.MagVar.magneticToTrue === 'function' && isFinite(lat) && isFinite(lon)) {
+                return ((sdk.MagVar.magneticToTrue(magDeg, lat, lon) % 360) + 360) % 360;
+            }
+            if (typeof SimVar !== 'undefined') {
+                const mv = Number(SimVar.GetSimVarValue('MAGVAR', 'degrees'));
+                if (isFinite(mv)) {
+                    return (((magDeg + mv) % 360) + 360) % 360;
+                }
+            }
+        } catch (e) {}
+        return ((magDeg % 360) + 360) % 360;
+    }
+
     function offsetLatLonByBearingDist(latDeg, lonDeg, bearingDegTrue, distNm) {
         const toRad = Math.PI / 180;
         const toDeg = 180 / Math.PI;
@@ -3337,8 +4503,7 @@
 
     function loadTempUserWaypoints() {
         try {
-            if (typeof localStorage === 'undefined') return [];
-            const raw = localStorage.getItem(TEMP_USER_WPTS_STORAGE_KEY);
+            const raw = persistReadRaw(TEMP_USER_WPTS_STORAGE_KEY);
             if (!raw) return [];
             const arr = JSON.parse(raw);
             return Array.isArray(arr) ? arr : [];
@@ -3349,10 +4514,18 @@
 
     function saveTempUserWaypointEntry(ident, icao, lat, lon, name) {
         try {
-            if (typeof localStorage === 'undefined') return;
             const list = loadTempUserWaypoints().filter(function (x) { return x && x.icao !== icao; });
             list.unshift({ ident: ident, icao: icao, lat: lat, lon: lon, name: name || ident });
-            localStorage.setItem(TEMP_USER_WPTS_STORAGE_KEY, JSON.stringify(list.slice(0, 60)));
+            // Keep serialized payload within Coherent DataStorage safe limit (<= 1800 chars)
+            const compact = [];
+            let totalLen = 2;
+            for (let i = 0; i < Math.min(list.length, 30); i++) {
+                const s = JSON.stringify(list[i]);
+                if (compact.length > 0 && (totalLen + s.length + 1) > USER_WPTS_CHUNK_MAX_CHARS) break;
+                compact.push(list[i]);
+                totalLen += s.length + (compact.length > 1 ? 1 : 0);
+            }
+            persistWriteRaw(TEMP_USER_WPTS_STORAGE_KEY, JSON.stringify(compact));
         } catch (e) {}
     }
 
@@ -3402,9 +4575,28 @@
         return userFac;
     }
 
-    // --- Persisted User Waypoints (Item #11 — backed by MSFS DataStorage + localStorage fallback) ---
+    // --- Persisted User Waypoints (Item #11 — chunked MSFS DataStorage + localStorage fallback) ---
     function loadStoredUserWaypoints() {
         try {
+            const cntRaw = persistReadRaw(USER_WPTS_CHUNK_CNT_KEY);
+            if (cntRaw !== null) {
+                const cnt = Math.max(0, parseInt(cntRaw, 10) || 0);
+                const combined = [];
+                for (let i = 0; i < cnt; i++) {
+                    try {
+                        const chunkRaw = persistReadRaw(USER_WPTS_CHUNK_PREFIX + i);
+                        if (!chunkRaw) continue;
+                        const part = JSON.parse(chunkRaw);
+                        if (Array.isArray(part)) {
+                            for (let j = 0; j < part.length; j++) {
+                                if (part[j]) combined.push(part[j]);
+                            }
+                        }
+                    } catch (eChunk) {}
+                }
+                return combined;
+            }
+            // Backward-compatible fallback read from legacy single key
             const raw = persistReadRaw(USER_WPTS_STORAGE_KEY);
             if (!raw) return [];
             const arr = JSON.parse(raw);
@@ -3416,8 +4608,46 @@
 
     function saveStoredUserWaypoints(list) {
         try {
+            const prevCntRaw = persistReadRaw(USER_WPTS_CHUNK_CNT_KEY);
+            const prevCnt = prevCntRaw !== null ? Math.max(0, parseInt(prevCntRaw, 10) || 0) : 0;
             const trimmed = Array.isArray(list) ? list.slice(0, 100) : [];
-            persistWriteRaw(USER_WPTS_STORAGE_KEY, JSON.stringify(trimmed));
+            const chunks = [];
+            let curChunk = [];
+            let curLen = 2; // '[]'
+            for (let i = 0; i < trimmed.length; i++) {
+                const item = trimmed[i];
+                if (!item) continue;
+                const itemJson = JSON.stringify(item);
+                const addedLen = itemJson.length + (curChunk.length > 0 ? 1 : 0);
+                if (curChunk.length > 0 && (curLen + addedLen) > USER_WPTS_CHUNK_MAX_CHARS) {
+                    chunks.push(curChunk);
+                    curChunk = [item];
+                    curLen = 2 + itemJson.length;
+                } else {
+                    curChunk.push(item);
+                    curLen += addedLen;
+                }
+            }
+            if (curChunk.length > 0) {
+                chunks.push(curChunk);
+            }
+            for (let i = 0; i < chunks.length; i++) {
+                persistWriteRaw(USER_WPTS_CHUNK_PREFIX + i, JSON.stringify(chunks[i]));
+            }
+            persistWriteRaw(USER_WPTS_CHUNK_CNT_KEY, String(chunks.length));
+            for (let i = chunks.length; i < prevCnt; i++) {
+                persistDeleteRaw(USER_WPTS_CHUNK_PREFIX + i);
+            }
+            try {
+                if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+                    localStorage.setItem(USER_WPTS_STORAGE_KEY, JSON.stringify(trimmed));
+                }
+            } catch (eLs) {}
+            try {
+                if (hasMsfsDataStorage() && typeof DeleteStoredData === 'function') {
+                    DeleteStoredData(USER_WPTS_STORAGE_KEY);
+                }
+            } catch (eDel) {}
         } catch (e) {}
     }
 
@@ -3441,23 +4671,48 @@
         list.unshift({ ident: cleanIdent, icao: fac.icao, lat: lat, lon: lon, name: comment || 'USER WAYPOINT' });
         saveStoredUserWaypoints(list);
         refreshUserWaypoints(null, null);
+        try {
+            if (activeUserWptPage && typeof activeUserWptPage.refreshRows === 'function') {
+                activeUserWptPage.refreshRows();
+            }
+            if (activeNearestUserWptsPage && typeof activeNearestUserWptsPage.refreshRows === 'function') {
+                activeNearestUserWptsPage.refreshRows();
+            }
+        } catch (e) {}
         return fac;
     }
 
-    function deletePersistedUserWaypoint(ident) {
+    function deletePersistedUserWaypoint(ident, skipBroadcast) {
         const cleanIdent = String(ident || '').trim().toUpperCase();
-        const list = loadStoredUserWaypoints().filter(function (x) { return x && x.ident !== cleanIdent; });
-        saveStoredUserWaypoints(list);
+        if (!cleanIdent) return;
+        const icao = makeUserIcao(cleanIdent);
+        if (!skipBroadcast) {
+            const list = loadStoredUserWaypoints().filter(function (x) { return x && x.ident !== cleanIdent; });
+            saveStoredUserWaypoints(list);
+        }
         try {
             if (submenuBus && sdk.FacilityRepository) {
                 const repo = sdk.FacilityRepository.getRepository(submenuBus);
                 if (repo && typeof repo.remove === 'function') {
-                    repo.remove(makeUserIcao(cleanIdent));
+                    repo.remove(icao);
                 }
             }
         } catch (e) {}
-        facilityDirectory.delete(makeUserIcao(cleanIdent));
+        facilityDirectory.delete(icao);
         refreshUserWaypoints(null, null);
+        try {
+            if (activeUserWptPage && typeof activeUserWptPage.refreshRows === 'function') {
+                activeUserWptPage.refreshRows();
+            }
+            if (activeNearestUserWptsPage && typeof activeNearestUserWptsPage.refreshRows === 'function') {
+                activeNearestUserWptsPage.refreshRows();
+            }
+        } catch (e) {}
+        if (!skipBroadcast && submenuBus && typeof submenuBus.getPublisher === 'function') {
+            try {
+                submenuBus.getPublisher().pub('wt_ct182t_user_fac_delete', { ident: cleanIdent, icao: icao }, true, false);
+            } catch (e) {}
+        }
     }
 
     // --- Stored Flight Plans (Item #10 — MSFS DataStorage per-plan keys + localStorage fallback) ---
@@ -3577,11 +4832,42 @@
             const dest = plan.destinationAirport || '';
             const pd = plan.procedureDetails || {};
             const visAppr = (typeof plan.getUserData === 'function' ? plan.getUserData('visual_approach') : '') || '';
-            const apprUd = (typeof plan.getUserData === 'function' ? plan.getUserData('approach_details') : null) || null;
+            let apprDetails = null;
+            try {
+                if (submenuFms.approachDetails) {
+                    apprDetails = typeof submenuFms.approachDetails.get === 'function'
+                        ? submenuFms.approachDetails.get()
+                        : submenuFms.approachDetails;
+                }
+            } catch (e) {}
             let hasApproachSeg = false;
             try {
                 for (const s of plan.segmentsOfType(sdk.FlightPlanSegmentType.Approach)) {
                     if (s && s.legs && s.legs.length > 0) { hasApproachSeg = true; break; }
+                }
+            } catch (e) {}
+
+            // Capture any temporary / user ATK/MAPWPT waypoints referenced by this plan so they survive MSFS restarts
+            const tempWaypoints = [];
+            try {
+                const tempSeen = new Set();
+                const tempPool = loadTempUserWaypoints().concat(loadStoredUserWaypoints());
+                const allCheckIcaos = enrouteIcaos.slice();
+                if (orig) allCheckIcaos.push(orig);
+                if (dest) allCheckIcaos.push(dest);
+                for (let i = 0; i < allCheckIcaos.length; i++) {
+                    const ic = allCheckIcaos[i];
+                    if (typeof ic !== 'string' || ic.charAt(0) !== 'U' || tempSeen.has(ic)) continue;
+                    tempSeen.add(ic);
+                    const dir = facilityDirectory.get(ic);
+                    if (dir && isFinite(dir.lat) && isFinite(dir.lon)) {
+                        tempWaypoints.push({ ident: dir.ident, icao: ic, lat: dir.lat, lon: dir.lon, name: dir.name || dir.ident });
+                        continue;
+                    }
+                    const found = tempPool.find(function (u) { return u && (u.icao === ic || makeUserIcao(u.ident) === ic) && isFinite(u.lat) && isFinite(u.lon); });
+                    if (found) {
+                        tempWaypoints.push({ ident: found.ident, icao: ic, lat: found.lat, lon: found.lon, name: found.name || found.ident });
+                    }
                 }
             } catch (e) {}
 
@@ -3612,7 +4898,9 @@
                 appIndex: appIdx,
                 appTransitionIndex: typeof pd.approachTransitionIndex === 'number' ? pd.approachTransitionIndex : -1,
                 visualRunwayDesig: visualRwyDesig,
-                appName: (apprUd && apprUd.name) ? String(apprUd.name) : '',
+                appName: (apprDetails && apprDetails.approachName)
+                    ? String(apprDetails.approachName)
+                    : ((apprDetails && apprDetails.name) ? String(apprDetails.name) : ''),
                 tags: procTags
             };
 
@@ -3629,6 +4917,7 @@
                 originIcao: orig,
                 destIcao: dest,
                 enrouteIcaos: enrouteIcaos,
+                tempWaypoints: tempWaypoints,
                 procedures: procedures,
                 totalLegs: plan.length || 0,
                 savedAt: Date.now()
@@ -3644,14 +4933,24 @@
     }
 
     async function activateStoredFlightPlanRecord(record, invert) {
-        if (!record || !submenuFms) {
+        if (_wtActivatingStoredFpl || !record || !submenuFms) {
             return false;
         }
         const loader = getFacilityLoader(null);
         if (!loader) {
             return false;
         }
+        _wtActivatingStoredFpl = true;
         try {
+            // Re-register any persisted temporary ATK/MAPWPT waypoints embedded in this stored flight plan
+            if (Array.isArray(record.tempWaypoints)) {
+                for (let t = 0; t < record.tempWaypoints.length; t++) {
+                    const tw = record.tempWaypoints[t];
+                    if (tw && tw.ident && isFinite(tw.lat) && isFinite(tw.lon)) {
+                        registerUserFacilityInRepo(tw.ident, tw.lat, tw.lon, true, tw.name || tw.ident);
+                    }
+                }
+            }
             submenuFms.emptyPrimaryFlightPlan();
             const origIcao = invert ? record.destIcao : record.originIcao;
             const destIcao = invert ? record.originIcao : record.destIcao;
@@ -3705,6 +5004,9 @@
                     const ic = enrList[i];
                     if (isSelectableWaypointIcao(ic)) {
                         try {
+                            if (ic.charAt(0) === 'U') {
+                                hydrateMissingUserFacilityFromStorage(ic);
+                            }
                             const fac = await loader.getFacility(sdk.ICAO.getFacilityType(ic), ic);
                             if (fac) {
                                 submenuFms.insertWaypoint(firstEnr.segmentIndex, fac);
@@ -3760,10 +5062,12 @@
                         } else if (proc.visualRunwayDesig) {
                             const visRwy = matchRwy(appFac, proc.visualRunwayDesig);
                             if (visRwy) {
+                                // Preserve Straight-In (0) vs VTF (-1) transition index for Visual Approaches
+                                const visTransIdx = (typeof proc.appTransitionIndex === 'number') ? proc.appTransitionIndex : 0;
                                 await Promise.resolve(submenuFms.insertApproach(
                                     appFac,
                                     -1,
-                                    -1,
+                                    visTransIdx,
                                     visRwy.direction,
                                     visRwy.runwayDesignator
                                 ));
@@ -3782,6 +5086,8 @@
             return true;
         } catch (e) {
             return false;
+        } finally {
+            _wtActivatingStoredFpl = false;
         }
     }
 
@@ -3898,17 +5204,25 @@
             }
 
             const ok = submenuFms.insertWaypoint(insertSegIdx, atkFac, insertLegIdx);
-            if (ok && altFeet !== null && altFeet !== undefined && altFeet > 0 && typeof submenuFms.setUserConstraint === 'function') {
+            let actualIdx = -1;
+            if (ok) {
                 const updatedSeg = plan.tryGetSegment(insertSegIdx);
                 if (updatedSeg) {
-                    const actualIdx = updatedSeg.legs.findIndex(function (l) { return l && l.leg && l.leg.fixIcao === atkFac.icao; });
-                    if (actualIdx >= 0) {
+                    actualIdx = updatedSeg.legs.findIndex(function (l) { return l && l.leg && l.leg.fixIcao === atkFac.icao; });
+                    if (actualIdx >= 0 && altFeet !== null && altFeet !== undefined && altFeet > 0 && typeof submenuFms.setUserConstraint === 'function') {
                         submenuFms.setUserConstraint(insertSegIdx, actualIdx, altFeet);
                     }
                 }
             }
             publishFlightPlanDiagnostics();
-            return atkFac;
+            if (!ok) {
+                return null;
+            }
+            return {
+                fac: atkFac,
+                segmentIndex: insertSegIdx,
+                legIndex: actualIdx >= 0 ? actualIdx : insertLegIdx
+            };
         } catch (e) {
             console.error('CT182TGfc700Plugin: createAndInsertAtkOffsetWaypoint error', e);
             return null;
@@ -3973,10 +5287,10 @@
                 '  margin-top: 6px; font-size: 12px; color: #d8dee6; text-align: center;',
                 '}',
                 '.wt-map-ptr-banner {',
-                '  position: absolute; z-index: 45; top: 62px; left: 160px;',
+                '  position: absolute; z-index: 45; bottom: 42px; left: 308px; max-width: 560px;',
                 '  background: rgba(8, 10, 14, 0.92); border: 1px solid cyan; border-radius: 4px;',
-                '  padding: 3px 9px; font-family: Roboto, sans-serif; font-size: 14px; color: whitesmoke;',
-                '  pointer-events: none; white-space: nowrap;',
+                '  padding: 3px 9px; font-family: Roboto, sans-serif; font-size: 13px; color: whitesmoke;',
+                '  pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
                 '}',
                 '.wt-cum-sup { display: none; font-size: 11px; line-height: 11px; text-align: center; }',
                 '.mfd-page.wt-fpl-cum-mode #dis .wt-cum-sup,',
@@ -4253,7 +5567,7 @@
             row.className = 'wt-fms-modal-row';
             const lbl = document.createElement('span');
             lbl.className = 'wt-fms-modal-label';
-            lbl.textContent = f.label;
+            lbl.textContent = typeof f.getLabel === 'function' ? f.getLabel() : f.label;
             const val = document.createElement('span');
             val.className = 'wt-fms-modal-val' + (i === customModalState.focusedField ? ' wt-focus' : '');
             val.textContent = f.getValueText();
@@ -4427,7 +5741,8 @@
             title: 'Create User Waypoint',
             fields: [
                 {
-                    label: 'Ident (Char ' + (charIdx + 1) + ')',
+                    label: 'Ident',
+                    getLabel: function () { return 'Ident (Char ' + (charIdx + 1) + ')'; },
                     getValueText: function () { return identArr.join(''); },
                     onSmallKnob: function (dir) {
                         const cur = identArr[charIdx] || 'A';
@@ -4435,9 +5750,14 @@
                         identArr[charIdx] = chars[nextPos];
                     },
                     onClr: function () {
-                        charIdx = (charIdx + 1) % identArr.length;
-                        this.label = 'Ident (Char ' + (charIdx + 1) + ')';
-                        return true;
+                        return false; // Let CLR close/cancel the modal cleanly
+                    }
+                },
+                {
+                    label: 'Ident Char Pos',
+                    getValueText: function () { return 'Char ' + (charIdx + 1) + ' (' + (identArr[charIdx] || 'A') + ')'; },
+                    onSmallKnob: function (dir) {
+                        charIdx = (charIdx + dir + identArr.length) % identArr.length;
                     }
                 },
                 {
@@ -4446,15 +5766,15 @@
                     onSmallKnob: function () { mode = mode === 0 ? 1 : 0; }
                 },
                 {
-                    label: 'Brg / Lat Δ',
-                    getValueText: function () { return mode === 0 ? latVal.toFixed(4) + '\u00B0' : (String(radialDeg).padStart(3, '0') + '\u00B0'); },
+                    label: 'Brg / Lat \u0394',
+                    getValueText: function () { return mode === 0 ? latVal.toFixed(4) + '\u00B0' : (String(radialDeg).padStart(3, '0') + '\u00B0M'); },
                     onSmallKnob: function (dir) {
                         if (mode === 0) latVal = Math.max(-89.9, Math.min(89.9, latVal + dir * 0.01));
                         else { radialDeg = ((radialDeg - 1 + dir + 360) % 360) + 1; }
                     }
                 },
                 {
-                    label: 'Dis / Lon Δ',
+                    label: 'Dis / Lon \u0394',
                     getValueText: function () { return mode === 0 ? lonVal.toFixed(4) + '\u00B0' : (distNm.toFixed(1) + ' NM'); },
                     onSmallKnob: function (dir) {
                         if (mode === 0) lonVal = Math.max(-179.9, Math.min(179.9, lonVal + dir * 0.01));
@@ -4463,12 +5783,13 @@
                 }
             ],
             initialField: 0,
-            footerText: 'ENT: Save User WPT • CLR on Ident: Next Char',
+            footerText: 'Small Knob: Edit \u2022 ENT: Save WPT \u2022 CLR: Cancel',
             onAccept: function () {
                 let finalLat = latVal;
                 let finalLon = lonVal;
                 if (mode === 1 && refEntry && !isNaN(refEntry.lat)) {
-                    const pt = offsetLatLonByBearingDist(refEntry.lat, refEntry.lon, radialDeg, distNm);
+                    const trueRad = magneticBearingToTrue(radialDeg, refEntry.lat, refEntry.lon);
+                    const pt = offsetLatLonByBearingDist(refEntry.lat, refEntry.lon, trueRad, distNm);
                     finalLat = pt.lat;
                     finalLon = pt.lon;
                 }
@@ -4500,7 +5821,7 @@
             // ICAO Doc 8168 Cold Temp Correction formula
             const delta = hAbove * ((15 - oatC) / (273 + oatC - 0.5 * 0.00198 * (rawAltFt + fieldElevFt)) - 0.00198 * hAbove / 288);
             const simpleIcao = hAbove * ((isaTemp - oatC) / (273 + oatC));
-            const corr = Math.max(0, isNaN(delta) ? simpleIcao : simpleIcao);
+            const corr = Math.max(0, isFinite(delta) ? delta : simpleIcao);
             return Math.ceil((rawAltFt + corr) / 10) * 10;
         };
 
@@ -4518,7 +5839,8 @@
                     onSmallKnob: function (dir) { fieldElevFt = Math.max(0, Math.min(14000, fieldElevFt + dir * 50)); }
                 },
                 {
-                    label: '2000 FT FAF \u2192 Comp',
+                    label: 'FAF \u2192 Comp',
+                    getLabel: function () { return Math.round(fieldElevFt + 1800) + ' FT \u2192 Comp'; },
                     getValueText: function () { return computeCompAlt(fieldElevFt + 1800) + ' FT'; }
                 }
             ],
@@ -4527,10 +5849,20 @@
             onAccept: function () {
                 if (!submenuFms || !submenuFms.hasPrimaryFlightPlan()) return;
                 const plan = submenuFms.getPrimaryFlightPlan();
+                const unusedDesc = (sdk.AltitudeRestrictionType && sdk.AltitudeRestrictionType.Unused !== undefined)
+                    ? sdk.AltitudeRestrictionType.Unused
+                    : 0;
+                const missedFlag = (sdk.LegDefinitionFlags && sdk.LegDefinitionFlags.MissedApproach !== undefined)
+                    ? sdk.LegDefinitionFlags.MissedApproach
+                    : 2;
                 for (const seg of plan.segmentsOfType(sdk.FlightPlanSegmentType.Approach)) {
                     for (let i = 0; i < seg.legs.length; i++) {
                         const ld = seg.legs[i];
-                        if (ld && ld.leg && ld.leg.altitude1 > 0) {
+                        if (!ld || !ld.leg) continue;
+                        if (((Number(ld.flags) || 0) & missedFlag) !== 0) continue;
+                        if (ld.leg.altDesc === unusedDesc || ld.leg.altDesc === undefined) continue;
+                        if (typeof ld.leg.fixIcao === 'string' && ld.leg.fixIcao.charAt(0) === 'R') continue;
+                        if (ld.leg.altitude1 > 0) {
                             const rawFt = Math.round(ld.leg.altitude1 * 3.28084);
                             const compFt = computeCompAlt(rawFt);
                             if (compFt > rawFt && typeof submenuFms.setUserConstraint === 'function') {
@@ -4560,7 +5892,8 @@
                     const dNm = computeDistanceRad(ref.lat, ref.lon, ld.calculated.endLat, ld.calculated.endLon) * (180 / Math.PI) * 60;
                     if (dNm < bestDistNm) {
                         bestDistNm = dNm;
-                        bestBrg = Math.round(computeBearingDegTrue(ref.lat, ref.lon, ld.calculated.endLat, ld.calculated.endLon));
+                        const trueBrg = computeBearingDegTrue(ref.lat, ref.lon, ld.calculated.endLat, ld.calculated.endLon);
+                        bestBrg = Math.round(trueBearingToMagnetic(trueBrg, ref.lat, ref.lon)) % 360;
                     }
                 }
             }
@@ -4781,31 +6114,58 @@
             const pageEl = mfdFplPageInstance.viewContainerRef.instance;
             pageEl.classList.toggle('wt-fpl-wide-mode', !!mfdWideFplEnabled);
             pageEl.classList.toggle('wt-fpl-cum-mode', !!mfdWideCumMode);
+            let pageWidth = 0;
+            let isCompact = false;
             try {
                 const pr = typeof pageEl.getBoundingClientRect === 'function' ? pageEl.getBoundingClientRect() : null;
-                pageEl.classList.toggle('wt-fpl-wide-compact', !!(mfdWideFplEnabled && pr && pr.width > 0 && pr.width < 820));
+                pageWidth = (pr && pr.width > 0) ? Math.round(pr.width) : 0;
+                isCompact = !!(mfdWideFplEnabled && pageWidth >= 600 && pageWidth < 820);
+                pageEl.classList.toggle('wt-fpl-wide-compact', isCompact);
             } catch (e) {}
 
-            if (mfdFplPageInstance.compiledMap && mfdFplPageInstance.compiledMap.context && mfdFplPageInstance._wtAppliedWideMap !== mfdWideFplEnabled) {
-                mfdFplPageInstance._wtAppliedWideMap = mfdWideFplEnabled;
+            if (mfdFplPageInstance.compiledMap && mfdFplPageInstance.compiledMap.context) {
+                let targetW = 440;
                 try {
-                    const ctx = mfdFplPageInstance.compiledMap.context;
-                    if (mfdWideFplEnabled) {
-                        if (ctx.deadZone && typeof ctx.deadZone.set === 'function') ctx.deadZone.set(0, 0, 0, 0);
-                        if (ctx.projectedSize && typeof ctx.projectedSize.set === 'function') ctx.projectedSize.set(new Float64Array([440, 342]));
-                    } else {
-                        if (ctx.deadZone && typeof ctx.deadZone.set === 'function') ctx.deadZone.set(0, 56, 0, 0);
-                        if (ctx.projectedSize && typeof ctx.projectedSize.set === 'function') ctx.projectedSize.set(new Float64Array([440, 734]));
+                    const mapEl = typeof pageEl.querySelector === 'function' ? pageEl.querySelector('.mfd-fplmap') : null;
+                    const mr = (mapEl && typeof mapEl.getBoundingClientRect === 'function') ? mapEl.getBoundingClientRect() : null;
+                    if (isCompact) {
+                        targetW = (mr && mr.width >= 260) ? Math.round(mr.width) : Math.max(280, Math.round(pageWidth * 0.5));
+                    } else if (mfdWideFplEnabled && mr && mr.width >= 260) {
+                        targetW = Math.round(mr.width);
+                    } else if (!mfdWideFplEnabled && mr && mr.width >= 260 && mr.width < 440) {
+                        targetW = Math.round(mr.width);
                     }
                 } catch (e) {}
-                setTimeout(function () {
-                    refreshMfdScrollBars();
+                const targetH = mfdWideFplEnabled ? 342 : 734;
+                const mapSizeKey = (mfdWideFplEnabled ? 'W' : 'N') + ':' + targetW + 'x' + targetH;
+                if (mfdFplPageInstance._wtAppliedWideMapKey !== mapSizeKey) {
+                    mfdFplPageInstance._wtAppliedWideMapKey = mapSizeKey;
+                    mfdFplPageInstance._wtAppliedWideMap = mfdWideFplEnabled;
                     try {
-                        if (mfdFplPageInstance && mfdFplPageInstance.fplRef && mfdFplPageInstance.fplRef.instance) {
-                            mfdFplPageInstance.fplRef.instance.scrollToActiveLeg(false);
+                        const ctx = mfdFplPageInstance.compiledMap.context;
+                        const targetTopDz = mfdWideFplEnabled ? 0 : 56;
+                        if (ctx.deadZone && typeof ctx.deadZone.set === 'function') {
+                            const curDz = typeof ctx.deadZone.get === 'function' ? ctx.deadZone.get() : null;
+                            if (!curDz || curDz[0] !== 0 || curDz[1] !== targetTopDz || curDz[2] !== 0 || curDz[3] !== 0) {
+                                ctx.deadZone.set(0, targetTopDz, 0, 0);
+                            }
+                        }
+                        if (ctx.projectedSize && typeof ctx.projectedSize.set === 'function') {
+                            const curSz = typeof ctx.projectedSize.get === 'function' ? ctx.projectedSize.get() : null;
+                            if (!curSz || curSz[0] !== targetW || curSz[1] !== targetH) {
+                                ctx.projectedSize.set(new Float64Array([targetW, targetH]));
+                            }
                         }
                     } catch (e) {}
-                }, 30);
+                    setTimeout(function () {
+                        refreshMfdScrollBars();
+                        try {
+                            if (mfdFplPageInstance && mfdFplPageInstance.fplRef && mfdFplPageInstance.fplRef.instance) {
+                                mfdFplPageInstance.fplRef.instance.scrollToActiveLeg(false);
+                            }
+                        } catch (e) {}
+                    }, 30);
+                }
             }
         }
 
@@ -4830,7 +6190,11 @@
                 pposLat = Number(SimVar.GetSimVarValue('PLANE LATITUDE', 'degrees'));
                 pposLon = Number(SimVar.GetSimVarValue('PLANE LONGITUDE', 'degrees'));
                 gsKts = Number(SimVar.GetSimVarValue('GPS GROUND SPEED', 'knots')) || 0;
-                ffGph = Number(SimVar.GetSimVarValue('ENG FUEL FLOW GPH:1', 'gallons per hour')) || 0;
+                const numEngines = Math.max(1, Math.round(Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'Number')) || 1));
+                ffGph = 0;
+                for (let eIdx = 1; eIdx <= numEngines; eIdx++) {
+                    ffGph += Number(SimVar.GetSimVarValue('ENG FUEL FLOW GPH:' + eIdx, 'gallons per hour')) || 0;
+                }
                 const rawFuel = Number(SimVar.GetSimVarValue('FUEL TOTAL QUANTITY', 'gallons')) || 0;
                 const wtRem = Number(SimVar.GetSimVarValue('L:WT1000_Fuel_GalRemaining', 'gallons'));
                 fuelNowGal = (!isNaN(wtRem) && (wtRem > 0.05 || rawFuel <= 0.5)) ? wtRem : rawFuel;
@@ -4872,6 +6236,12 @@
                 if (!legInfo || !legInfo.legDefinition || !fixEl) continue;
 
                 const ld = legInfo.legDefinition;
+                const dtoFlag = (sdk.LegDefinitionFlags && sdk.LegDefinitionFlags.DirectTo !== undefined)
+                    ? sdk.LegDefinitionFlags.DirectTo
+                    : 1;
+                if ((legInfo.isCollapsed && !legInfo.isAirwayExitFix) || (((Number(ld.flags) || 0) & dtoFlag) !== 0)) {
+                    continue;
+                }
                 const legMeters = getLegDistanceMeters(sec, legInfo);
                 const isPassedOrOrigin = !!legInfo.legIsBehind
                     || (!legInfo.isActive && !accumulating && (anyActive || (rowOrderIdx === 0 && legMeters < 0.1)));
@@ -5127,6 +6497,11 @@
                                     const full = this.fieldMode === 'city' ? this.matches[0].city : this.matches[0].name;
                                     dispSub.set(full || prefix);
                                 }
+                            } else {
+                                previewIcaoInWaypointInput(this.wptInput, '');
+                                if (dispSub && typeof dispSub.set === 'function') {
+                                    dispSub.set(prefix.padEnd(12, '_'));
+                                }
                             }
                         }
                         stepChar(dir) {
@@ -5250,12 +6625,8 @@
                         onUpperKnobInc() { this.onStep(1); return true; }
                         onUpperKnobDec() { this.onStep(-1); return true; }
                         onClr() { return this.onClear(); }
-                        onEnter() {
-                            if (typeof propsJumpToActivate === 'function') propsJumpToActivate();
-                            return false;
-                        }
+                        onEnter() { return false; }
                     }
-                    let propsJumpToActivate = null;
 
                     const origDtoAfterRender = mod.DirectTo.prototype.onAfterRender;
                     mod.DirectTo.prototype.onAfterRender = function (thisNode) {
@@ -5287,7 +6658,7 @@
                                 const a = self.store._wtVnvAlt;
                                 const o = self.store._wtVnvOffset || 0;
                                 altEl.innerHTML = ((a !== null && a > 0) ? String(a) : '_ _ _ _ _') + '<span class="size12">FT</span>';
-                                ofsEl.innerHTML = (o >= 0 ? '+' : '') + String(o) + '<span class="size12">NM</span>';
+                                ofsEl.innerHTML = (o < 0 ? String(o) : '0') + '<span class="size12">NM</span>';
                                 safeSetSimVar('L:CT182T_DBG_DTO_VNV_ALT', 'Number', a || 0);
                                 safeSetSimVar('L:CT182T_DBG_DTO_VNV_OFS', 'Number', o);
                             };
@@ -5320,7 +6691,8 @@
                             const ofsCtrl = new DtoInlineValueControl({
                                 targetEl: ofsEl,
                                 onStep: function (dir) {
-                                    self.store._wtVnvOffset = Math.max(-99, Math.min(99, (self.store._wtVnvOffset || 0) + dir));
+                                    // Garmin 190-02177-00: Direct-To VNV offset is 0 to -99 NM (prior to fix only)
+                                    self.store._wtVnvOffset = Math.max(-99, Math.min(0, (self.store._wtVnvOffset || 0) + dir));
                                     renderDtoVnv();
                                 },
                                 onClear: function () {
@@ -5368,7 +6740,7 @@
                     mod.DirectToController.prototype.activateSelected = function (holdAt) {
                         const vnvAlt = this.store ? this.store._wtVnvAlt : null;
                         const vnvOfs = this.store ? (this.store._wtVnvOffset || 0) : 0;
-                        if (!holdAt && ((vnvAlt !== null && vnvAlt > 0) || vnvOfs !== 0)) {
+                        if (!holdAt && ((vnvAlt !== null && vnvAlt > 0) || vnvOfs < 0)) {
                             const selectedWaypoint = this.store.waypoint.get();
                             const facility = (selectedWaypoint && sdk.FacilityWaypointUtils && sdk.FacilityWaypointUtils.isFacilityWaypoint(selectedWaypoint))
                                 ? selectedWaypoint.facility.get()
@@ -5401,19 +6773,15 @@
                                         }
                                         if (segIdx >= 0 && legIdx >= 0) {
                                             const plan = selfCtrl.fms.getPrimaryFlightPlan();
-                                            if (vnvOfs !== 0) {
+                                            if (vnvOfs < 0) {
                                                 const gIdx = plan.getSegment(segIdx).offset + legIdx;
                                                 const ld = plan.tryGetLeg(segIdx, legIdx);
-                                                const atkFac = await createAndInsertAtkOffsetWaypoint({
+                                                const atkRes = await createAndInsertAtkOffsetWaypoint({
                                                     plan: plan, legDef: ld, segmentIndex: segIdx, segmentLegIndex: legIdx, globalIndex: gIdx, fixIcao: facility.icao
                                                 }, vnvOfs, vnvAlt || undefined);
-                                                if (atkFac) {
-                                                    const updSeg = plan.getSegment(segIdx);
-                                                    const atkIdx = updSeg.legs.findIndex(function (l) { return l && l.leg && l.leg.fixIcao === atkFac.icao; });
-                                                    if (atkIdx >= 0) {
-                                                        selfCtrl.fms.createDirectToExisting(segIdx, vnvOfs < 0 ? atkIdx : legIdx, course);
-                                                        return;
-                                                    }
+                                                if (atkRes && atkRes.segmentIndex >= 0 && atkRes.legIndex >= 0) {
+                                                    selfCtrl.fms.createDirectToExisting(atkRes.segmentIndex, atkRes.legIndex, course);
+                                                    return;
                                                 }
                                             }
                                             if (vnvAlt !== null && vnvAlt > 0 && typeof selfCtrl.fms.setUserConstraint === 'function') {
@@ -5486,7 +6854,25 @@
                             return;
                         }
                         safeSetSimVar('L:CT182T_DBG_MAP_PTR_ACTIVE', 'Number', 1);
-                        pageInst._wtPtrBannerEl.style.top = (pageInst === mfdFplPageInstance && mfdWideFplEnabled) ? '402px' : '62px';
+                        // Position banner at bottom-left inside the active map container above softkeys so it never
+                        // covers stock .map-indicator-group-top-left, .map-pointerinfolayer-box, or double-column EIS.
+                        try {
+                            const pageEl = pageInst.viewContainerRef && pageInst.viewContainerRef.instance;
+                            const mapNode = pageEl && typeof pageEl.querySelector === 'function'
+                                ? (pageEl.querySelector('.mfd-fplmap') || pageEl.querySelector('.mfd-navmap') || pageEl)
+                                : null;
+                            const mr = (mapNode && typeof mapNode.getBoundingClientRect === 'function') ? mapNode.getBoundingClientRect() : null;
+                            if (mr && mr.width > 120 && mr.height > 120) {
+                                pageInst._wtPtrBannerEl.style.top = Math.round(mr.bottom - 36) + 'px';
+                                pageInst._wtPtrBannerEl.style.bottom = 'auto';
+                                pageInst._wtPtrBannerEl.style.left = Math.round(mr.left + 8) + 'px';
+                                pageInst._wtPtrBannerEl.style.maxWidth = Math.max(180, Math.round(mr.width - 16)) + 'px';
+                            } else {
+                                pageInst._wtPtrBannerEl.style.top = '696px';
+                                pageInst._wtPtrBannerEl.style.bottom = 'auto';
+                                pageInst._wtPtrBannerEl.style.left = '308px';
+                            }
+                        } catch (e) {}
                         pageInst._wtPtrBannerEl.style.display = 'block';
                         let txt = '';
                         if (st.snapped) {
@@ -5496,23 +6882,30 @@
                                 + (st.lon >= 0 ? 'E' : 'W') + Math.abs(st.lon).toFixed(3) + '\u00B0  [D\u2192: Direct \u2022 MENU: Load WPT]';
                         }
                         if (pageInst._wtMeasureOrigin) {
-                            const mBrg = Math.round(computeBearingDegTrue(pageInst._wtMeasureOrigin.lat, pageInst._wtMeasureOrigin.lon, st.lat, st.lon));
+                            const mTrueBrg = computeBearingDegTrue(pageInst._wtMeasureOrigin.lat, pageInst._wtMeasureOrigin.lon, st.lat, st.lon);
+                            const mBrg = Math.round(trueBearingToMagnetic(mTrueBrg, pageInst._wtMeasureOrigin.lat, pageInst._wtMeasureOrigin.lon)) % 360;
                             const mDis = computeDistanceRad(pageInst._wtMeasureOrigin.lat, pageInst._wtMeasureOrigin.lon, st.lat, st.lon) * (180 / Math.PI) * 60;
                             txt += '  |  MEAS ' + String(mBrg === 0 ? 360 : mBrg).padStart(3, '0') + '\u00B0 / ' + mDis.toFixed(1) + 'NM';
                         }
                         pageInst._wtPtrBannerEl.textContent = txt;
                     };
 
-                    const origMapViewClosed = MapPageCls.prototype.onViewClosed;
-                    if (typeof origMapViewClosed === 'function') {
-                        MapPageCls.prototype.onViewClosed = function () {
-                            if (this._wtPtrBannerEl) {
-                                this._wtPtrBannerEl.style.display = 'none';
+                    const origPtrAfterRender = MapPageCls.prototype.onAfterRender;
+                    MapPageCls.prototype.onAfterRender = function () {
+                        const res = typeof origPtrAfterRender === 'function' ? origPtrAfterRender.apply(this, arguments) : undefined;
+                        try {
+                            if (!this._wtPtrActiveSub && this.mapPointerModule && this.mapPointerModule.isActive && typeof this.mapPointerModule.isActive.sub === 'function') {
+                                const pageSelf = this;
+                                this._wtPtrActiveSub = this.mapPointerModule.isActive.sub(function (isActive) {
+                                    if (!isActive) {
+                                        pageSelf._wtMeasureOrigin = null;
+                                    }
+                                    updatePointerBanner(pageSelf);
+                                });
                             }
-                            safeSetSimVar('L:CT182T_DBG_MAP_PTR_ACTIVE', 'Number', 0);
-                            return origMapViewClosed.apply(this, arguments);
-                        };
-                    }
+                        } catch (e) {}
+                        return res;
+                    };
 
                     const origHandleMove = MapPageCls.prototype.handleMapPointerMoveEvent;
                     MapPageCls.prototype.handleMapPointerMoveEvent = function (evt) {
@@ -5565,12 +6958,31 @@
                         return res;
                     };
 
-                    const origPtrClosed = MapPageCls.prototype.onViewClosed;
+                    const origMapViewClosed = MapPageCls.prototype.onViewClosed;
                     MapPageCls.prototype.onViewClosed = function () {
                         this._wtMeasureOrigin = null;
-                        if (this._wtPtrBannerEl) this._wtPtrBannerEl.style.display = 'none';
-                        return origPtrClosed.apply(this, arguments);
+                        if (this._wtPtrBannerEl) {
+                            this._wtPtrBannerEl.style.display = 'none';
+                        }
+                        safeSetSimVar('L:CT182T_DBG_MAP_PTR_ACTIVE', 'Number', 0);
+                        if (typeof origMapViewClosed === 'function') {
+                            return origMapViewClosed.apply(this, arguments);
+                        }
                     };
+
+                    if (MapPageCls === mod.MFDFPLPage && typeof MapPageCls.prototype.processHEvent === 'function') {
+                        const origFplProcHEvent = MapPageCls.prototype.processHEvent;
+                        MapPageCls.prototype.processHEvent = function (evt) {
+                            const res = origFplProcHEvent.apply(this, arguments);
+                            if (evt === mod.FmsHEvent.JOYSTICK_PUSH) {
+                                if (this.mapPointerModule && !this.mapPointerModule.isActive.get()) {
+                                    this._wtMeasureOrigin = null;
+                                }
+                                updatePointerBanner(this);
+                            }
+                            return res;
+                        };
+                    }
 
                     if (MapPageCls === mod.MFDNavMapPage) {
                         const origNavInteraction = MapPageCls.prototype.onInteractionEvent;
@@ -5626,7 +7038,13 @@
                             self.props.menuSystem.pushMenu('empty');
                             const pageMenu = self.props.viewService.open('PageMenuDialog');
                             pageMenu.setMenuItems(self.pageMenuItems);
-                            pageMenu.onClose.on(function () { self.props.menuSystem.back(); });
+                            const onNavMenuClose = function () {
+                                try {
+                                    if (typeof pageMenu.onClose.off === 'function') pageMenu.onClose.off(onNavMenuClose);
+                                    self.props.menuSystem.back();
+                                } catch (e) {}
+                            };
+                            pageMenu.onClose.on(onNavMenuClose);
                             return true;
                         };
                     }
@@ -5721,12 +7139,125 @@
                             }
                         };
                     }
+                    installMapRangeFocusGuard();
                 }
             }
         } catch (e) {
             console.error('CT182TGfc700Plugin: patchMediumUsabilityUi error', e);
         }
     }
+
+    // --- Map Zoom Reset Guard (Fixes WTG1000 MapFlightPlanFocusRTRController clobbering mapMfdRangeIndex) ---
+    // Stock garminsdk.js has 3 interlocking bugs in MapFlightPlanFocusRTRController:
+    //   1. onMapProjectionChanged() calls pendRangeTargetUpdate() even when isFocusActive is false (e.g. FPLPage
+    //      resize/orientation change/open after loading an approach).
+    //   2. onIsFocusActiveChanged(false) clears focusDebounceTimer but leaves isRangeTargetUpdatePending = true,
+    //      and onBeforeUpdated() executes updateRangeTargetFromFocus() without checking isFocusActive.get().
+    //   3. updateRangeTargetFromFocus() calls Range.setRangeIndex(idx) without bypassUserSetting = true, so any
+    //      auto-focus call running while useSetting === true permanently overwrites mapMfdRangeIndex (NavMap zoom).
+    function installMapRangeFocusGuard() {
+        try {
+            // Live MSFS garminsdk.js exports window.garminsdk; CI tests may mock window.msfsGarminsdk or window.garminsdk.
+            // Inspect all distinct candidates so empty stub objects never shadow a populated SDK export.
+            const candidates = [];
+            const primaryRef = window.garminsdk || window.msfsGarminsdk || (typeof gsdk !== 'undefined' ? gsdk : null);
+            if (primaryRef) candidates.push(primaryRef);
+            if (window.msfsGarminsdk && candidates.indexOf(window.msfsGarminsdk) < 0) candidates.push(window.msfsGarminsdk);
+            if (typeof gsdk !== 'undefined' && gsdk && candidates.indexOf(gsdk) < 0) candidates.push(gsdk);
+            if (candidates.length === 0) return false;
+            let patched = false;
+
+            for (let c = 0; c < candidates.length; c++) {
+                const gsdkRef = candidates[c];
+                if (!gsdkRef) continue;
+
+                if (gsdkRef.MapRangeController && gsdkRef.MapRangeController.prototype
+                    && !gsdkRef.MapRangeController.prototype.__wtFocusRangeGuardPatched) {
+                    gsdkRef.MapRangeController.prototype.__wtFocusRangeGuardPatched = true;
+                    const origSetRangeIndex = gsdkRef.MapRangeController.prototype.setRangeIndex;
+                    if (typeof origSetRangeIndex === 'function') {
+                        gsdkRef.MapRangeController.prototype.setRangeIndex = function (index, bypassUserSetting) {
+                            if (this.__wtFocusAutoRangeDepth > 0) {
+                                bypassUserSetting = true;
+                            }
+                            return origSetRangeIndex.call(this, index, bypassUserSetting);
+                        };
+                        patched = true;
+                    }
+                }
+
+                if (gsdkRef.MapFlightPlanFocusRTRController && gsdkRef.MapFlightPlanFocusRTRController.prototype
+                    && !gsdkRef.MapFlightPlanFocusRTRController.prototype.__wtFocusRangeGuardPatched) {
+                    const proto = gsdkRef.MapFlightPlanFocusRTRController.prototype;
+                    proto.__wtFocusRangeGuardPatched = true;
+
+                    const origFocusActiveChanged = proto.onIsFocusActiveChanged;
+                    if (typeof origFocusActiveChanged === 'function') {
+                        proto.onIsFocusActiveChanged = function (isActive) {
+                            if (!isActive) {
+                                this.isRangeTargetUpdatePending = false;
+                            }
+                            return origFocusActiveChanged.apply(this, arguments);
+                        };
+                    }
+
+                    const origProjChanged = proto.onMapProjectionChanged;
+                    if (typeof origProjChanged === 'function') {
+                        proto.onMapProjectionChanged = function () {
+                            if (this.isFocusActive && typeof this.isFocusActive.get === 'function' && !this.isFocusActive.get()) {
+                                return;
+                            }
+                            return origProjChanged.apply(this, arguments);
+                        };
+                    }
+
+                    const origBeforeUpdated = proto.onBeforeUpdated;
+                    if (typeof origBeforeUpdated === 'function') {
+                        proto.onBeforeUpdated = function () {
+                            if (this.isRangeTargetUpdatePending && this.isFocusActive && typeof this.isFocusActive.get === 'function' && !this.isFocusActive.get()) {
+                                this.isRangeTargetUpdatePending = false;
+                                return;
+                            }
+                            return origBeforeUpdated.apply(this, arguments);
+                        };
+                    }
+
+                    const origUpdateRangeTarget = proto.updateRangeTargetFromFocus;
+                    if (typeof origUpdateRangeTarget === 'function') {
+                        proto.updateRangeTargetFromFocus = function () {
+                            if (this.isFocusActive && typeof this.isFocusActive.get === 'function' && !this.isFocusActive.get()) {
+                                return;
+                            }
+                            let rangeCtrl = null;
+                            try {
+                                const rangeKey = (gsdkRef.GarminMapKeys && gsdkRef.GarminMapKeys.Range) || 'range';
+                                if (this.context && typeof this.context.getController === 'function') {
+                                    rangeCtrl = this.context.getController(rangeKey);
+                                }
+                            } catch (e) {}
+                            if (rangeCtrl) {
+                                rangeCtrl.__wtFocusAutoRangeDepth = (rangeCtrl.__wtFocusAutoRangeDepth || 0) + 1;
+                            }
+                            try {
+                                return origUpdateRangeTarget.apply(this, arguments);
+                            } finally {
+                                if (rangeCtrl) {
+                                    rangeCtrl.__wtFocusAutoRangeDepth = Math.max(0, (rangeCtrl.__wtFocusAutoRangeDepth || 1) - 1);
+                                }
+                            }
+                        };
+                    }
+                    patched = true;
+                }
+            }
+            return patched;
+        } catch (e) {
+            return false;
+        }
+    }
+    try {
+        window.__WTG1000_MAP_ZOOM_GUARD__ = { installMapRangeFocusGuard: installMapRangeFocusGuard };
+    } catch (e) {}
 
     // --- Items #10, #11, #13: Register Custom MFD Pages (Flight Plan Catalog, User WPT Info, Nearest Frequencies, Nearest User WPTs) ---
     let mfdCustomPagesRegistered = false;
@@ -5747,8 +7278,6 @@
         } catch (e) {}
 
         // Register dedicated softkey menus for Flight Plan Catalog & User WPT Information
-        let activeCatalogPage = null;
-        let activeUserWptPage = null;
         if (mfdMod.SoftKeyMenu && typeof pluginMenuSystem.addMenu === 'function') {
             const catMenu = new mfdMod.SoftKeyMenu(pluginMenuSystem);
             const catEngHandler = function () { triggerAircraftEngineSoftkey(pluginMenuSystem, catEngHandler); };
@@ -5764,22 +7293,22 @@
                 if (activeCatalogPage && activeCatalogPage.rows[activeCatalogPage.selectedIdx]) {
                     activeCatalogPage.onRowEnter(activeCatalogPage.rows[activeCatalogPage.selectedIdx]);
                 }
-            });
+            }, undefined, true);
             catMenu.addItem(5, 'Invert', function () {
                 if (activeCatalogPage && activeCatalogPage.rows[activeCatalogPage.selectedIdx]) {
                     const r = activeCatalogPage.rows[activeCatalogPage.selectedIdx];
                     if (r && r.rec) {
-                        activateStoredFlightPlanRecord(r.rec, true).then(function () {
-                            activeCatalogPage.props.viewService.open('FPLPage');
+                        activateStoredFlightPlanRecord(r.rec, true).then(function (ok) {
+                            if (ok) activeCatalogPage.props.viewService.open('FPLPage');
                         });
                     }
                 }
-            });
+            }, undefined, true);
             catMenu.addItem(7, 'Delete', function () {
                 if (activeCatalogPage && activeCatalogPage.rows[activeCatalogPage.selectedIdx]) {
                     activeCatalogPage.onRowClr(activeCatalogPage.rows[activeCatalogPage.selectedIdx]);
                 }
-            });
+            }, undefined, true);
             pluginMenuSystem.addMenu('wt-fpl-catalog-menu', catMenu);
 
             const usrMenu = new mfdMod.SoftKeyMenu(pluginMenuSystem);
@@ -5791,7 +7320,7 @@
                 if (activeUserWptPage && activeUserWptPage.rows[activeUserWptPage.selectedIdx]) {
                     activeUserWptPage.onRowClr(activeUserWptPage.rows[activeUserWptPage.selectedIdx]);
                 }
-            });
+            }, undefined, true);
             pluginMenuSystem.addMenu('wt-user-wpt-menu', usrMenu);
         }
 
@@ -5831,7 +7360,8 @@
                                 flightPlanner: submenuFms ? submenuFms.flightPlanner : undefined,
                                 miniCompassImgSrc: mfdMod.MapBuilder.miniCompassIconSrc(),
                                 settingManager: mfdMod.MapUserSettings.getMfdManager(this.props.bus),
-                                unitsSettingManager: gsdk.UnitsUserSettings.getManager(this.props.bus)
+                                unitsSettingManager: gsdk.UnitsUserSettings.getManager(this.props.bus),
+                                useRangeSettingByDefault: false
                             }, mfdMod.MapBuilder.ownAirplaneIconOptions()))
                             .withProjectedSize(sdk.Vec2Math.create(440, 734))
                             .withDeadZone(sdk.VecNMath.create(4, 0, 56, 0, 0))
@@ -5843,6 +7373,35 @@
                 } catch (e) {
                     this.compiledMap = null;
                 }
+            }
+            syncMapProjectedSize() {
+                try {
+                    if (!this.compiledMap || !this.compiledMap.context || !this.viewContainerRef || !this.viewContainerRef.instance) {
+                        return;
+                    }
+                    const pageEl = this.viewContainerRef.instance;
+                    const paneEl = this.contentRef && this.contentRef.instance;
+                    const pRect = typeof pageEl.getBoundingClientRect === 'function' ? pageEl.getBoundingClientRect() : null;
+                    const paneRect = (paneEl && typeof paneEl.getBoundingClientRect === 'function') ? paneEl.getBoundingClientRect() : null;
+                    let targetW = 440;
+                    if (pRect && pRect.width > 0 && paneRect && paneRect.width > 0) {
+                        targetW = Math.max(200, Math.min(440, Math.round(pRect.width - paneRect.width)));
+                    } else if (pRect && pRect.width > 0 && pRect.width < 876) {
+                        const paneW = Math.min(436, Math.round(pRect.width * 0.56));
+                        targetW = Math.max(200, Math.min(440, Math.round(pRect.width - paneW)));
+                    }
+                    const mapNode = typeof pageEl.querySelector === 'function' ? pageEl.querySelector('.mfd-fplmap') : null;
+                    if (mapNode && mapNode.style) {
+                        mapNode.style.width = targetW + 'px';
+                    }
+                    const ctx = this.compiledMap.context;
+                    if (ctx.projectedSize && typeof ctx.projectedSize.set === 'function') {
+                        const curSz = typeof ctx.projectedSize.get === 'function' ? ctx.projectedSize.get() : null;
+                        if (!curSz || curSz[0] !== targetW || curSz[1] !== 734) {
+                            ctx.projectedSize.set(new Float64Array([targetW, 734]));
+                        }
+                    }
+                } catch (e) {}
             }
             onAfterRender(thisNode) {
                 super.onAfterRender(thisNode);
@@ -5868,9 +7427,15 @@
                 }
                 this.selectedIdx = 0;
                 this.refreshRows();
+                this.syncMapProjectedSize();
+                const self = this;
+                if (typeof setTimeout === 'function') {
+                    setTimeout(function () { self.syncMapProjectedSize(); }, 60);
+                }
             }
             onViewClosed() {
                 super.onViewClosed();
+                try { this.setScrollEnabled(false); } catch (e) {}
                 if (this.compiledMap && this.compiledMap.ref && this.compiledMap.ref.instance) {
                     this.compiledMap.ref.instance.sleep();
                 }
@@ -5878,13 +7443,13 @@
             processHEvent(evt) {
                 if (evt === mfdMod.FmsHEvent.RANGE_DEC && this.mapRangeModule && this.mapRangeController) {
                     const idx = Math.max(0, this.mapRangeModule.nominalRangeIndex.get() - 1);
-                    this.mapRangeController.setRangeIndex(idx);
+                    this.mapRangeController.setRangeIndex(idx, true);
                     return true;
                 }
                 if (evt === mfdMod.FmsHEvent.RANGE_INC && this.mapRangeModule && this.mapRangeController) {
                     const maxIdx = this.mapRangeModule.nominalRanges.get().length - 1;
                     const idx = Math.min(maxIdx, this.mapRangeModule.nominalRangeIndex.get() + 1);
-                    this.mapRangeController.setRangeIndex(idx);
+                    this.mapRangeController.setRangeIndex(idx, true);
                     return true;
                 }
                 if (evt === mfdMod.FmsHEvent.UPPER_PUSH) {
@@ -5948,7 +7513,7 @@
                     for (let i = 0; i < topLines.length; i++) {
                         const ln = document.createElement('div');
                         ln.className = 'wt-custom-info-line';
-                        ln.innerHTML = '<span>' + topLines[i][0] + '</span><span>' + topLines[i][1] + '</span>';
+                        ln.innerHTML = '<span>' + escapeHtmlText(topLines[i][0]) + '</span><span>' + escapeHtmlText(topLines[i][1]) + '</span>';
                         topGb.body.appendChild(ln);
                     }
                     el.appendChild(topGb.wrap);
@@ -5960,7 +7525,7 @@
                 if (colHdr) {
                     const ch = document.createElement('div');
                     ch.className = 'wt-custom-colhdr';
-                    ch.innerHTML = '<span>' + colHdr[0] + '</span><span>' + colHdr[1] + '</span>';
+                    ch.innerHTML = '<span>' + escapeHtmlText(colHdr[0]) + '</span><span>' + escapeHtmlText(colHdr[1]) + '</span>';
                     listGb.body.appendChild(ch);
                 }
 
@@ -5977,7 +7542,7 @@
                     for (let i = start; i < end; i++) {
                         const r = document.createElement('div');
                         r.className = 'wt-custom-page-row' + ((cursorOn && i === this.selectedIdx) ? ' wt-selected' : '');
-                        r.innerHTML = '<span>' + this.rows[i].left + '</span><span>' + this.rows[i].right + '</span>';
+                        r.innerHTML = '<span>' + escapeHtmlText(this.rows[i].left) + '</span><span>' + escapeHtmlText(this.rows[i].right) + '</span>';
                         listGb.body.appendChild(r);
                     }
                 }
@@ -5989,7 +7554,7 @@
                 for (let j = 0; j < infoLines.length; j++) {
                     const il = document.createElement('div');
                     il.className = 'wt-custom-info-line';
-                    il.innerHTML = '<span>' + infoLines[j][0] + '</span><span>' + infoLines[j][1] + '</span>';
+                    il.innerHTML = '<span>' + escapeHtmlText(infoLines[j][0]) + '</span><span>' + escapeHtmlText(infoLines[j][1]) + '</span>';
                     infoGb.body.appendChild(il);
                 }
                 el.appendChild(infoGb.wrap);
@@ -5998,6 +7563,7 @@
                 pr.className = 'wt-custom-prompt';
                 pr.textContent = this.getBottomPrompt();
                 el.appendChild(pr);
+                this.syncMapProjectedSize();
 
                 try {
                     const pageEl = this.viewContainerRef && this.viewContainerRef.instance;
@@ -6005,7 +7571,7 @@
                         const paneRect = el.getBoundingClientRect();
                         const mapNode = pageEl.querySelector('.mfd-fplmap');
                         const mapRect = mapNode ? mapNode.getBoundingClientRect() : null;
-                        const ok = (paneRect.top >= 46 && paneRect.left >= 580 && paneRect.width >= 430 && paneRect.bottom <= 736 && (!mapRect || mapRect.width === 440)) ? 1 : 0;
+                        const ok = (paneRect.top >= 46 && paneRect.left >= 320 && paneRect.width >= 320 && paneRect.bottom <= 736 && (!mapRect || (mapRect.width >= 200 && mapRect.right <= paneRect.left + 2))) ? 1 : 0;
                         safeSetSimVar('L:CT182T_DBG_CUSTPAGE_OK', 'Number', ok);
                     }
                 } catch (e) {}
@@ -6050,9 +7616,22 @@
             }
             getBottomPrompt() { return 'ENT: Activate  •  MENU: Catalog Options  •  CLR: Delete'; }
             getEmptyMessage() { return 'No stored flight plans (Press New or MENU to store)'; }
+            syncSoftkeys() {
+                try {
+                    const m = pluginMenuSystem && (typeof pluginMenuSystem.getMenu === 'function'
+                        ? pluginMenuSystem.getMenu('wt-fpl-catalog-menu')
+                        : (pluginMenuSystem.registeredMenus && pluginMenuSystem.registeredMenus['wt-fpl-catalog-menu']));
+                    if (!m || typeof m.getItem !== 'function') return;
+                    const hasRow = this.rows.length > 0 && !!this.rows[this.selectedIdx];
+                    if (m.getItem(4) && m.getItem(4).disabled) m.getItem(4).disabled.set(!hasRow);
+                    if (m.getItem(5) && m.getItem(5).disabled) m.getItem(5).disabled.set(!hasRow);
+                    if (m.getItem(7) && m.getItem(7).disabled) m.getItem(7).disabled.set(!hasRow);
+                } catch (e) {}
+            }
             onViewOpened() {
                 activeCatalogPage = this;
                 super.onViewOpened();
+                this.syncSoftkeys();
             }
             refreshRows() {
                 const stored = loadStoredFlightPlans();
@@ -6065,26 +7644,50 @@
                     return { rec: rec, wptCnt: wptCnt, left: String(idx + 1).padStart(2, ' ') + '   ' + rec.title + tagStr, right: String(wptCnt) };
                 });
                 if (this.selectedIdx >= this.rows.length) this.selectedIdx = Math.max(0, this.rows.length - 1);
+                this.syncSoftkeys();
                 this.renderDomRows();
             }
             onRowEnter(row) {
                 if (!row || !row.rec) return false;
                 const self = this;
-                this._lastActivatePromise = activateStoredFlightPlanRecord(row.rec, false).then(function () {
-                    self.props.viewService.open('FPLPage');
+                this._lastActivatePromise = activateStoredFlightPlanRecord(row.rec, false).then(function (ok) {
+                    if (ok) self.props.viewService.open('FPLPage');
                 });
                 return true;
             }
             onRowClr(row) {
                 if (!row || !row.rec) return false;
-                const list = loadStoredFlightPlans().filter(function (x) { return x.id !== row.rec.id; });
-                saveStoredFlightPlans(list);
-                this.refreshRows();
+                const self = this;
+                const recId = row.rec.id;
+                const recTitle = row.rec.title || 'Flight Plan';
+                const doDelete = function () {
+                    const list = loadStoredFlightPlans().filter(function (x) { return x && x.id !== recId; });
+                    saveStoredFlightPlans(list);
+                    self.refreshRows();
+                };
+                if (this.props && this.props.viewService) {
+                    const msg = this.props.viewService.open('MessageDialog', true);
+                    if (msg && typeof msg.setInput === 'function' && msg.onAccept) {
+                        msg.setInput({
+                            inputString: 'Delete ' + recTitle + '?',
+                            hasRejectButton: true
+                        }).onAccept.on(function (s, accept) {
+                            if (accept) doDelete();
+                        });
+                        return true;
+                    }
+                }
+                doDelete();
                 return true;
             }
             onMenuPressed() {
                 const self = this;
                 const cur = self.rows[self.selectedIdx];
+                let pushedEmptyMenu = false;
+                if (self.props && self.props.menuSystem && typeof self.props.menuSystem.pushMenu === 'function') {
+                    self.props.menuSystem.pushMenu('empty');
+                    pushedEmptyMenu = true;
+                }
                 const dlg = self.props.viewService.open('PageMenuDialog');
                 dlg.setMenuItems([
                     {
@@ -6098,7 +7701,7 @@
                         renderContent: function () { return sdk.FSComponent.buildComponent('span', null, 'Activate Inverted'); },
                         isEnabled: !!cur,
                         action: function () {
-                            if (cur) activateStoredFlightPlanRecord(cur.rec, true).then(function () { self.props.viewService.open('FPLPage'); });
+                            if (cur) activateStoredFlightPlanRecord(cur.rec, true).then(function (ok) { if (ok) self.props.viewService.open('FPLPage'); });
                         }
                     },
                     {
@@ -6114,6 +7717,15 @@
                         action: function () { if (cur) self.onRowClr(cur); }
                     }
                 ]);
+                if (pushedEmptyMenu && dlg && dlg.onClose && typeof dlg.onClose.on === 'function') {
+                    const onCatDlgClose = function () {
+                        try {
+                            if (typeof dlg.onClose.off === 'function') dlg.onClose.off(onCatDlgClose);
+                            self.props.menuSystem.back();
+                        } catch (e) {}
+                    };
+                    dlg.onClose.on(onCatDlgClose);
+                }
                 return true;
             }
         }
@@ -6140,9 +7752,20 @@
             }
             getBottomPrompt() { return 'New / ENT: Create WPT  •  D\u2192: Direct  •  CLR: Delete'; }
             getEmptyMessage() { return 'No User Waypoints defined (Press New or MENU)'; }
+            syncSoftkeys() {
+                try {
+                    const m = pluginMenuSystem && (typeof pluginMenuSystem.getMenu === 'function'
+                        ? pluginMenuSystem.getMenu('wt-user-wpt-menu')
+                        : (pluginMenuSystem.registeredMenus && pluginMenuSystem.registeredMenus['wt-user-wpt-menu']));
+                    if (!m || typeof m.getItem !== 'function') return;
+                    const hasRow = this.rows.length > 0 && !!this.rows[this.selectedIdx];
+                    if (m.getItem(7) && m.getItem(7).disabled) m.getItem(7).disabled.set(!hasRow);
+                } catch (e) {}
+            }
             onViewOpened() {
                 activeUserWptPage = this;
                 super.onViewOpened();
+                this.syncSoftkeys();
             }
             refreshRows() {
                 const list = loadStoredUserWaypoints();
@@ -6150,6 +7773,7 @@
                     return { u: u, left: u.ident, right: formatDegMinCoord(u.lat, true) + ' ' + formatDegMinCoord(u.lon, false) };
                 });
                 if (this.selectedIdx >= this.rows.length) this.selectedIdx = Math.max(0, this.rows.length - 1);
+                this.syncSoftkeys();
                 this.renderDomRows();
             }
             onRowEnter() {
@@ -6158,8 +7782,25 @@
             }
             onRowClr(row) {
                 if (!row || !row.u) return false;
-                deletePersistedUserWaypoint(row.u.ident);
-                this.refreshRows();
+                const self = this;
+                const ident = row.u.ident;
+                const doDelete = function () {
+                    deletePersistedUserWaypoint(ident);
+                    self.refreshRows();
+                };
+                if (this.props && this.props.viewService) {
+                    const msg = this.props.viewService.open('MessageDialog', true);
+                    if (msg && typeof msg.setInput === 'function' && msg.onAccept) {
+                        msg.setInput({
+                            inputString: 'Delete User WPT ' + ident + '?',
+                            hasRejectButton: true
+                        }).onAccept.on(function (s, accept) {
+                            if (accept) doDelete();
+                        });
+                        return true;
+                    }
+                }
+                doDelete();
                 return true;
             }
             onRowDirectTo(row) {
@@ -6194,17 +7835,22 @@
             }
             getBottomPrompt() { return 'Press FMS CRSR to select  •  D\u2192 for Direct-To'; }
             getEmptyMessage() { return 'NONE WITHIN 200 NM'; }
+            onViewOpened() {
+                activeNearestUserWptsPage = this;
+                super.onViewOpened();
+            }
             refreshRows() {
                 const pos = getPlaneCoordinates();
                 const list = loadStoredUserWaypoints().map(function (u) {
                     const dNm = pos ? computeDistanceRad(pos.lat, pos.lon, u.lat, u.lon) * (180 / Math.PI) * 60 : 0;
-                    const brg = pos ? Math.round(computeBearingDegTrue(pos.lat, pos.lon, u.lat, u.lon)) : 360;
+                    const brg = pos ? (Math.round(trueBearingToMagnetic(computeBearingDegTrue(pos.lat, pos.lon, u.lat, u.lon), pos.lat, pos.lon)) % 360) : 360;
                     return { u: u, dNm: dNm, brg: brg === 0 ? 360 : brg };
                 }).filter(function (x) { return x.dNm <= 200; });
                 list.sort(function (a, b) { return a.dNm - b.dNm; });
                 this.rows = list.map(function (x) {
                     return { u: x.u, left: x.u.ident, right: String(x.brg).padStart(3, '0') + '\u00B0   ' + x.dNm.toFixed(1) + 'NM' };
                 });
+                if (this.selectedIdx >= this.rows.length) this.selectedIdx = Math.max(0, this.rows.length - 1);
                 this.renderDomRows();
             }
             onRowDirectTo(row) {
@@ -6233,7 +7879,7 @@
                     ['Standby Tune', cur.entry.mhz.toFixed(3) + ' MHz  [Press ENT]']
                 ];
             }
-            getBottomPrompt() { return 'Press FMS CRSR & ENT to load into COM1 Standby'; }
+            getBottomPrompt() { return 'Press FMS CRSR & ENT to load into COM Standby'; }
             getEmptyMessage() { return 'Searching nearby frequencies...'; }
             onViewOpened() {
                 const self = this;
@@ -6274,13 +7920,26 @@
                         right: e.mhz.toFixed(3)
                     };
                 });
+                if (this.selectedIdx >= this.rows.length) this.selectedIdx = Math.max(0, this.rows.length - 1);
                 this.renderDomRows();
             }
             onRowEnter(row) {
                 if (!row || !row.mhz) return false;
                 try {
                     const hz = Math.round(row.mhz * 1000000);
-                    SimVar.SetSimVarValue('K:COM_STBY_RADIO_SET_HZ', 'Hz', hz);
+                    const freqStr = row.mhz.toFixed(3);
+                    let tunedViaBus = false;
+                    // Route to whichever COM tuning box (COM1 or COM2) is currently selected via WTG1000's native bus event
+                    if (submenuBus && typeof submenuBus.getPublisher === 'function') {
+                        try {
+                            submenuBus.getPublisher().pub('standby_com_freq', freqStr, true, false);
+                            tunedViaBus = true;
+                        } catch (eBus) {}
+                    }
+                    if (!tunedViaBus && typeof SimVar !== 'undefined') {
+                        const kEvt = (activeComTuningIndex === 2) ? 'K:COM2_STBY_RADIO_SET_HZ' : 'K:COM_STBY_RADIO_SET_HZ';
+                        SimVar.SetSimVarValue(kEvt, 'Hz', hz);
+                    }
                     safeSetSimVar('L:CT182T_DBG_TUNED_HZ', 'Number', hz);
                 } catch (e) {}
                 return true;
@@ -6479,13 +8138,17 @@
                                 const actIdx = Math.max(0, Math.min(plan.length - 1, Number(plan.activeLateralLeg) || 0));
                                 let totalMeters = 0;
                                 if (targetGlobalIdx >= actIdx) {
+                                    // Do NOT use GPS WP DISTANCE when Direct-To Random Plan 1 is active (belongs to DTO plan, not primary plan)
+                                    const isPrimaryPlanActive = !(fms.flightPlanner && typeof fms.flightPlanner.activePlanIndex === 'number' && fms.flightPlanner.activePlanIndex !== 0);
                                     let activeRemMeters = -1;
-                                    try {
-                                        if (typeof SimVar !== 'undefined') {
-                                            const wpDist = Number(SimVar.GetSimVarValue('GPS WP DISTANCE', 'meters'));
-                                            if (isFinite(wpDist) && wpDist > 10) activeRemMeters = wpDist;
-                                        }
-                                    } catch (e) {}
+                                    if (isPrimaryPlanActive) {
+                                        try {
+                                            if (typeof SimVar !== 'undefined') {
+                                                const wpDist = Number(SimVar.GetSimVarValue('GPS WP DISTANCE', 'meters'));
+                                                if (isFinite(wpDist) && wpDist > 10) activeRemMeters = wpDist;
+                                            }
+                                        } catch (e) {}
+                                    }
                                     for (let g = actIdx; g <= targetGlobalIdx; g++) {
                                         const ld = plan.tryGetLeg(g);
                                         if (!ld) continue;
@@ -6633,6 +8296,11 @@
             onMenuPressed() {
                 const self = this;
                 const otherRx = self.selectedRx === 1 ? 2 : 1;
+                let pushedEmptyMenu = false;
+                if (self.props && self.props.menuSystem && typeof self.props.menuSystem.pushMenu === 'function') {
+                    self.props.menuSystem.pushMenu('empty');
+                    pushedEmptyMenu = true;
+                }
                 const dlg = self.props.viewService.open('PageMenuDialog', true);
                 dlg.setMenuItems([
                     {
@@ -6669,6 +8337,15 @@
                         }
                     }
                 ]);
+                if (pushedEmptyMenu && dlg && dlg.onClose && typeof dlg.onClose.on === 'function') {
+                    const onGpsDlgClose = function () {
+                        try {
+                            if (typeof dlg.onClose.off === 'function') dlg.onClose.off(onGpsDlgClose);
+                            self.props.menuSystem.back();
+                        } catch (e) {}
+                    };
+                    dlg.onClose.on(onGpsDlgClose);
+                }
                 return true;
             }
             processHEvent(evt) {
@@ -7172,6 +8849,7 @@
                 this.dbIdx = 0;
                 this.annTesting = false;
                 this._tickTimer = null;
+                this._annTestTimer = null;
             }
             syncSoftkeys() {
                 try {
@@ -7211,6 +8889,10 @@
             }
             triggerAnnTest() {
                 const self = this;
+                if (this._annTestTimer) {
+                    clearTimeout(this._annTestTimer);
+                    this._annTestTimer = null;
+                }
                 this.annTesting = true;
                 this.syncSoftkeys();
                 try {
@@ -7222,7 +8904,8 @@
                             message: 'System Annunciation Test OK.'
                         }, true, false);
                         if (typeof setTimeout === 'function') {
-                            setTimeout(function () {
+                            this._annTestTimer = setTimeout(function () {
+                                self._annTestTimer = null;
                                 self.annTesting = false;
                                 self.syncSoftkeys();
                                 pub.pub('alerts_remove', 'wt-sys-ann-test', true, false);
@@ -7514,10 +9197,29 @@
         }
         if (binder.bus) {
             try {
-                binder.bus.getSubscriber().on('wt_ct182t_user_fac_sync').handle(function (msg) {
+                const busSub = binder.bus.getSubscriber();
+                busSub.on('wt_ct182t_user_fac_sync').handle(function (msg) {
                     if (msg && msg.ident && typeof msg.lat === 'number' && typeof msg.lon === 'number') {
                         registerUserFacilityInRepo(msg.ident, msg.lat, msg.lon, !!msg.isTemporary, msg.name || msg.ident, true);
                     }
+                });
+                busSub.on('wt_ct182t_user_fac_delete').handle(function (msg) {
+                    if (msg && (msg.ident || msg.icao)) {
+                        const cleanId = msg.ident
+                            ? String(msg.ident).trim().toUpperCase()
+                            : ((sdk && sdk.ICAO && typeof sdk.ICAO.getIdent === 'function') ? sdk.ICAO.getIdent(msg.icao).trim().toUpperCase() : '');
+                        if (cleanId) {
+                            deletePersistedUserWaypoint(cleanId, true);
+                        }
+                    }
+                });
+                busSub.on('set_radio_state').handle(function (ev) {
+                    try {
+                        const comType = (sdk && sdk.RadioType && sdk.RadioType.Com !== undefined) ? sdk.RadioType.Com : 'COM';
+                        if (ev && ev.selected && (ev.radioType === comType || String(ev.radioType).toUpperCase() === 'COM')) {
+                            activeComTuningIndex = (ev.index === 2) ? 2 : 1;
+                        }
+                    } catch (e) {}
                 });
             } catch (e) {}
         }
@@ -7545,6 +9247,20 @@
                 sub.on('fplLegChange').handle(onFplEvt);
                 sub.on('fplActiveLegChange').handle(onFplEvt);
                 sub.on('fplSegmentChange').handle(onFplEvt);
+            } catch (e) {}
+            try {
+                const mfdModRef = window.g1000nximfd;
+                if (mfdModRef && mfdModRef.MapUserSettings && typeof mfdModRef.MapUserSettings.getMfdManager === 'function') {
+                    const mfdMapMgr = mfdModRef.MapUserSettings.getMfdManager(binder.bus);
+                    const rangeSetting = mfdMapMgr && typeof mfdMapMgr.getSetting === 'function' ? mfdMapMgr.getSetting('mapRangeIndex') : null;
+                    if (rangeSetting && typeof rangeSetting.sub === 'function') {
+                        rangeSetting.sub(function (v) {
+                            if (typeof v === 'number' && isFinite(v)) {
+                                safeSetSimVar('L:WTG1000_MFD_MAP_RANGE_IDX', 'Number', v);
+                            }
+                        }, true);
+                    }
+                }
             } catch (e) {}
             if (!wideFplTickTimer && typeof setInterval === 'function') {
                 wideFplTickTimer = setInterval(function () {
@@ -7590,6 +9306,15 @@
         return null;
     }
 
+    function getApproachDetailsValue(fms) {
+        if (!fms || !fms.approachDetails) {
+            return null;
+        }
+        return typeof fms.approachDetails.get === 'function'
+            ? fms.approachDetails.get()
+            : fms.approachDetails;
+    }
+
     function getActiveMinimumsStopFeet(fms) {
         try {
             if (typeof SimVar === 'undefined' || typeof SimVar.GetSimVarValue !== 'function') {
@@ -7607,10 +9332,11 @@
                 const dh = Number(SimVar.GetSimVarValue('DECISION HEIGHT', 'Feet'));
                 if (isFinite(dh) && dh > 0 && dh <= 5000) {
                     let rwyElevM = null;
-                    if (fms && fms.approachDetails && fms.approachDetails.runway
-                        && typeof fms.approachDetails.runway.elevation === 'number'
-                        && isFinite(fms.approachDetails.runway.elevation)) {
-                        rwyElevM = fms.approachDetails.runway.elevation;
+                    const details = getApproachDetailsValue(fms);
+                    if (details && details.runway
+                        && typeof details.runway.elevation === 'number'
+                        && isFinite(details.runway.elevation)) {
+                        rwyElevM = details.runway.elevation;
                     } else if (fms && typeof fms.hasPrimaryFlightPlan === 'function' && fms.hasPrimaryFlightPlan()) {
                         const plan = fms.getPrimaryFlightPlan();
                         if (plan && typeof plan.segmentsOfType === 'function') {
@@ -7668,13 +9394,17 @@
             if (apprSegCount === 0) {
                 return false;
             }
-            if (fms && fms.approachDetails && fms.approachDetails.isActive) {
-                return true;
-            }
-            if (typeof SimVar !== 'undefined' && typeof SimVar.GetSimVarValue === 'function') {
-                if (SimVar.GetSimVarValue('L:WTGarmin_Approach_Active', 'Bool')) {
+            // A2: Real WTG1000 Fms exposes isApproachActive on fms.flightPhase (ObjectSubject),
+            // while fms.approachDetails is an ObjectSubject (legacy/test mocks may set details.isActive).
+            if (fms && fms.flightPhase && typeof fms.flightPhase.get === 'function') {
+                const phase = fms.flightPhase.get();
+                if (phase && phase.isApproachActive) {
                     return true;
                 }
+            }
+            const details = getApproachDetailsValue(fms);
+            if (details && details.isActive) {
+                return true;
             }
             const activeIdx = plan.activeLateralLeg;
             if (typeof activeIdx === 'number' && activeIdx >= 0 && activeIdx < plan.length && typeof plan.getSegmentIndex === 'function') {
@@ -7715,60 +9445,77 @@
     }
 
     function collectApproachStepdownStopsFeet(fms) {
-        const out = [];
+        const descentStops = [];
+        const missedStops = [];
         try {
             if (!fms || typeof fms.hasPrimaryFlightPlan !== 'function' || !fms.hasPrimaryFlightPlan()) {
-                return out;
+                return { descentStops: descentStops, missedStops: missedStops };
             }
             const plan = fms.getPrimaryFlightPlan();
             if (!isAircraftOnOrNearApproach(fms, plan)) {
-                return out;
+                return { descentStops: descentStops, missedStops: missedStops };
             }
             const Lt = sdk.LegType || {};
             const Art = sdk.AltitudeRestrictionType || {};
             const Unused = Art.Unused !== undefined ? Art.Unused : 0;
             const Between = Art.Between !== undefined ? Art.Between : 4;
             const missedFlag = (sdk.LegDefinitionFlags && sdk.LegDefinitionFlags.MissedApproach) ? sdk.LegDefinitionFlags.MissedApproach : 2;
-            const seen = new Set();
+            const mapFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.MAP) ? sdk.FixTypeFlags.MAP : 4;
+            const fafFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.FAF) ? sdk.FixTypeFlags.FAF : 8;
+            const seenDescent = new Set();
+            const seenMissed = new Set();
 
-            const addMetersAsFeet = function (meters) {
+            const addMetersAsFeet = function (meters, targetArr, targetSeen) {
                 if (typeof meters !== 'number' || !isFinite(meters) || meters <= -400) {
                     return;
                 }
-                const ft = Math.round(sdk.UnitType.METER.convertTo(meters, sdk.UnitType.FOOT));
+                const ft = Math.round(
+                    (sdk.UnitType && sdk.UnitType.METER && typeof sdk.UnitType.METER.convertTo === 'function' && sdk.UnitType.FOOT)
+                        ? sdk.UnitType.METER.convertTo(meters, sdk.UnitType.FOOT)
+                        : (meters * 3.280839895)
+                );
                 if (ft === 0 && Math.abs(meters) < 0.01) {
                     return;
                 }
-                if (ft >= -1000 && ft <= 50000 && !seen.has(ft)) {
-                    seen.add(ft);
-                    out.push(ft);
+                if (ft >= -1000 && ft <= 50000 && !targetSeen.has(ft)) {
+                    targetSeen.add(ft);
+                    targetArr.push(ft);
                 }
             };
 
             for (const seg of plan.segmentsOfType(sdk.FlightPlanSegmentType.Approach)) {
                 if (!seg || !Array.isArray(seg.legs)) continue;
+                let seenMapOrRwy = false;
+                let seenFaf = false;
                 for (let i = 0; i < seg.legs.length; i++) {
                     const legDef = seg.legs[i];
                     if (!legDef || !legDef.leg) continue;
                     const lType = legDef.leg.type;
-                    if (lType === Lt.Discontinuity || lType === Lt.ThruDiscontinuity) continue;
+                    if (lType !== undefined && (lType === Lt.Discontinuity || lType === Lt.ThruDiscontinuity)) continue;
 
-                    const isMissed = ((legDef.flags || 0) & missedFlag) === missedFlag;
+                    const isMissedFlag = ((legDef.flags || 0) & missedFlag) === missedFlag;
+                    const fixTypeFlags = legDef.leg.fixTypeFlags || 0;
+                    const isMapLeg = (fixTypeFlags & mapFlag) === mapFlag;
+                    const isFafLeg = (fixTypeFlags & fafFlag) === fafFlag;
                     const fixIcao = legDef.leg.fixIcao ? String(legDef.leg.fixIcao) : '';
                     const isRwyFac = fixIcao.charAt(0) === 'R';
                     const isRwyName = !!(legDef.name && /^RW\d{1,2}[LCRW]?$/i.test(String(legDef.name).trim()));
-                    // Skip runway threshold TCH leg (rwyElev + 50 ft); Minimums provides the MDA/DA stop
+                    const isMissed = isMissedFlag || seenMapOrRwy;
+
+                    // Skip runway threshold TCH leg (rwyElev + 50 ft); Minimums provides the MDA/DA stop.
+                    // Any legs following the runway/MAP belong to the missed approach.
                     if (!isMissed && (isRwyFac || isRwyName)) {
+                        seenMapOrRwy = true;
                         continue;
                     }
                     // Skip initial missed-approach 400-ft-AGL turn-trigger leg (CA/VA/FA) when followed by a higher missed-approach climb altitude
-                    if (isMissed && (lType === Lt.CA || lType === Lt.VA || lType === Lt.FA)) {
+                    if (isMissed && lType !== undefined && (lType === Lt.CA || lType === Lt.VA || lType === Lt.FA)) {
                         const curHasVd = legDef.verticalData && legDef.verticalData.altDesc !== undefined && legDef.verticalData.altDesc !== Unused;
                         const curM = curHasVd ? legDef.verticalData.altitude1 : (legDef.leg.altitude1 || 0);
                         let hasHigherMissed = false;
                         for (let k = i + 1; k < seg.legs.length; k++) {
                             const nxt = seg.legs[k];
-                            if (!nxt || !nxt.leg || (((nxt.flags || 0) & missedFlag) !== missedFlag)) continue;
+                            if (!nxt || !nxt.leg || ((((nxt.flags || 0) & missedFlag) !== missedFlag) && !seenMapOrRwy)) continue;
                             const nxtHasVd = nxt.verticalData && nxt.verticalData.altDesc !== undefined && nxt.verticalData.altDesc !== Unused;
                             const nxtM = nxtHasVd ? nxt.verticalData.altitude1 : (nxt.leg.altitude1 || 0);
                             if (nxtM > curM + 10) {
@@ -7784,27 +9531,50 @@
                     let altDesc = Unused;
                     let a1 = 0;
                     let a2 = 0;
-                    if (legDef.verticalData && legDef.verticalData.altDesc !== undefined && legDef.verticalData.altDesc !== Unused) {
+                    const hasVerticalData = !!(legDef.verticalData && legDef.verticalData.altDesc !== undefined);
+                    if (hasVerticalData && legDef.verticalData.altDesc !== Unused) {
                         altDesc = legDef.verticalData.altDesc;
                         a1 = legDef.verticalData.altitude1;
                         a2 = legDef.verticalData.altitude2;
-                    } else if (legDef.leg.altDesc !== undefined && legDef.leg.altDesc !== Unused) {
-                        altDesc = legDef.leg.altDesc;
-                        a1 = legDef.leg.altitude1;
-                        a2 = legDef.leg.altitude2;
+                    } else if (!hasVerticalData) {
+                        // Raw/unpopulated leg without verticalData -> use published procedure altitude
+                        if (legDef.leg.altDesc !== undefined && legDef.leg.altDesc !== Unused) {
+                            altDesc = legDef.leg.altDesc;
+                            a1 = legDef.leg.altitude1;
+                            a2 = legDef.leg.altitude2;
+                        }
+                    } else if (legDef.verticalData.isUserConstraint !== true && (seenFaf || isMissed)) {
+                        // A5: Respect pilot-deleted pre-FAF/FAF constraints (verticalData.altDesc === Unused),
+                        // while still reading published post-FAF stepdowns & missed-approach climb altitudes
+                        // that stock simple VNAV leaves undesignated (verticalData.altDesc === Unused).
+                        if (legDef.leg.altDesc !== undefined && legDef.leg.altDesc !== Unused) {
+                            altDesc = legDef.leg.altDesc;
+                            a1 = legDef.leg.altitude1;
+                            a2 = legDef.leg.altitude2;
+                        }
                     }
 
                     if (altDesc !== Unused) {
-                        addMetersAsFeet(a1);
+                        const targetArr = isMissed ? missedStops : descentStops;
+                        const targetSeen = isMissed ? seenMissed : seenDescent;
+                        addMetersAsFeet(a1, targetArr, targetSeen);
                         if (altDesc === Between) {
-                            addMetersAsFeet(a2);
+                            addMetersAsFeet(a2, targetArr, targetSeen);
                         }
+                    }
+
+                    if (isFafLeg) {
+                        seenFaf = true;
+                    }
+                    if (isMapLeg) {
+                        seenMapOrRwy = true;
                     }
                 }
             }
-            out.sort(function (a, b) { return a - b; });
+            descentStops.sort(function (a, b) { return a - b; });
+            missedStops.sort(function (a, b) { return a - b; });
         } catch (e) {}
-        return out;
+        return { descentStops: descentStops, missedStops: missedStops };
     }
 
     function installAltOuterKnobApproachSnap() {
@@ -7823,21 +9593,116 @@
             proto.__wtg1000AltSnapPatched = true;
 
             proto.changeSelectedAltitude = function (startValue, delta, useLargeIncrement) {
+                // A6: Delegate delta === 0 directly to stock (preserves MSFS 2024 initOnInput / no-op behavior)
                 if (!delta) {
-                    return;
+                    return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
                 }
                 if (useLargeIncrement === undefined) {
                     useLargeIncrement = false;
                 }
-                const isMetric = !!(this.altimeterMetricSetting && this.altimeterMetricSetting.value === true);
-                if (isMetric) {
-                    return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
-                }
+                // A6: Strict large-increment check so MSFS 2024 DynamicSmall enum values (e.g. 2 / 'DynamicSmall')
+                // are never misclassified as 1,000-ft outer-knob rotation.
+                const isLarge = (typeof useLargeIncrement === 'boolean')
+                    ? useLargeIncrement
+                    : (useLargeIncrement === 1 || useLargeIncrement === 'Large');
+                const dirSign = delta > 0 ? 1 : -1;
 
+                const isMetric = !!(this.altimeterMetricSetting && this.altimeterMetricSetting.value === true);
                 const fms = resolveActiveFmsForAltSnap();
                 const minStop = getActiveMinimumsStopFeet(fms);
-                const apprStops = collectApproachStepdownStopsFeet(fms);
-                safeSetSimVar('L:WTG1000_ALT_STOP_COUNT', 'Number', apprStops.length + (minStop !== null ? 1 : 0));
+
+                // A5: In metric mode, still support BARO/RA minimums snapping (only delegate early when no minimums active)
+                if (isMetric) {
+                    if (minStop === null) {
+                        return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
+                    }
+                    const minM = typeof this.minValueMetric === 'number' ? this.minValueMetric : -300;
+                    const maxM = typeof this.maxValueMetric === 'number' ? this.maxValueMetric : 15250;
+                    const incrSmallM = typeof this.incrSmallMetric === 'number' && this.incrSmallMetric > 0 ? this.incrSmallMetric : 50;
+                    const incrLargeM = typeof this.incrLargeMetric === 'number' && this.incrLargeMetric > 0 ? this.incrLargeMetric : 500;
+                    const lockAltM = this.lockAltToStepOnIncrMetric !== false;
+                    const ftToM = function (ft) {
+                        return (sdk.UnitType && sdk.UnitType.FOOT && typeof sdk.UnitType.FOOT.convertTo === 'function' && sdk.UnitType.METER)
+                            ? sdk.UnitType.FOOT.convertTo(ft, sdk.UnitType.METER)
+                            : ft * 0.3048;
+                    };
+                    const mToFt = function (m) {
+                        return (sdk.UnitType && sdk.UnitType.METER && typeof sdk.UnitType.METER.convertTo === 'function' && sdk.UnitType.FOOT)
+                            ? sdk.UnitType.METER.convertTo(m, sdk.UnitType.FOOT)
+                            : m * 3.280839895;
+                    };
+                    const svM = Math.round(ftToM(startValue));
+                    const roundFuncM = dirSign > 0 ? Math.floor : Math.ceil;
+                    const effectiveLargeM = isLarge && (!lockAltM || (svM % incrSmallM === 0) || Math.abs(startValue - minStop) < 1);
+                    let targetM;
+                    if (effectiveLargeM && Math.abs(startValue - minStop) < 1) {
+                        const extraM = (Math.abs(delta) > 1) ? ((Math.abs(delta) - 1) * dirSign * incrLargeM) : 0;
+                        targetM = (dirSign > 0
+                            ? (Math.ceil((svM + 1) / incrLargeM) * incrLargeM)
+                            : (Math.floor((svM - 1) / incrLargeM) * incrLargeM)) + extraM;
+                    } else {
+                        const baseM = lockAltM ? (roundFuncM(svM / incrSmallM) * incrSmallM) : svM;
+                        targetM = baseM + delta * (effectiveLargeM ? incrLargeM : incrSmallM);
+                    }
+                    targetM = sdk.MathUtils ? sdk.MathUtils.clamp(targetM, minM, maxM) : Math.max(minM, Math.min(maxM, targetM));
+                    let valueToSetMetricFt = mToFt(targetM);
+
+                    const metricStops = new Set();
+                    if (this.stops && typeof this.stops.peek === 'function' && this.stops.length > 0) {
+                        for (let i = 0; i < this.stops.length; i++) {
+                            const s = this.stops.peek(i);
+                            if (typeof s === 'number' && isFinite(s)) {
+                                const rs = Math.round(s);
+                                if (isLarge && dirSign > 0 && Math.abs(rs - minStop) <= 1) {
+                                    continue;
+                                }
+                                metricStops.add(rs);
+                            }
+                        }
+                    }
+                    if (!isLarge || dirSign < 0) {
+                        metricStops.add(minStop);
+                    }
+                    let bestMetricStop = null;
+                    metricStops.forEach(function (s) {
+                        if (dirSign > 0) {
+                            if (s > startValue + 0.5 && (bestMetricStop === null || s < bestMetricStop)) {
+                                bestMetricStop = s;
+                            }
+                        } else {
+                            if (s < startValue - 0.5 && (bestMetricStop === null || s > bestMetricStop)) {
+                                bestMetricStop = s;
+                            }
+                        }
+                    });
+                    if (bestMetricStop !== null) {
+                        if (dirSign > 0 && bestMetricStop < valueToSetMetricFt) {
+                            valueToSetMetricFt = bestMetricStop;
+                        } else if (dirSign < 0 && bestMetricStop > valueToSetMetricFt) {
+                            valueToSetMetricFt = bestMetricStop;
+                        }
+                    }
+                    const simVarNameM = this.altitudeHoldSlotSimVar || 'AUTOPILOT ALTITUDE LOCK VAR:1';
+                    if (valueToSetMetricFt !== SimVar.GetSimVarValue(simVarNameM, sdk.SimVarValueType.Feet)) {
+                        SimVar.SetSimVarValue(simVarNameM, sdk.SimVarValueType.Feet, valueToSetMetricFt);
+                        if (this.transformSetToIncDec && this.lockDebounceTimer && typeof this.lockDebounceTimer.schedule === 'function') {
+                            const selfMgrM = this;
+                            this.isLocked = true;
+                            this.lockDebounceTimer.schedule(function () { selfMgrM.isLocked = false; }, 250);
+                        }
+                    }
+                    if (this.isInitialized === false) {
+                        if (this.publisher && typeof this.publisher.pub === 'function') {
+                            this.publisher.pub('alt_select_is_initialized', true, true, true);
+                        }
+                        this.isInitialized = true;
+                    }
+                    return;
+                }
+
+                const collectedStops = collectApproachStepdownStopsFeet(fms);
+                const descentStops = collectedStops.descentStops;
+                safeSetSimVar('L:WTG1000_ALT_STOP_COUNT', 'Number', descentStops.length + (minStop !== null ? 1 : 0));
 
                 const min = typeof this.minValue === 'number' ? this.minValue : -1000;
                 const max = typeof this.maxValue === 'number' ? this.maxValue : 50000;
@@ -7849,9 +9714,9 @@
                 // Delegate directly to stock AltitudeSelectManager whenever no approach/minimums stop
                 // snapping is needed (preserves native MSFS 2020/2024 initOnInput, DynamicSmall accel,
                 // custom stops, and alt_select_is_initialized behavior across all aircraft, e.g. COWS DA42).
-                const needsCustomSnap = (useLargeIncrement && apprStops.length > 0)
+                const needsCustomSnap = (isLarge && descentStops.length > 0)
                     || minStop !== null
-                    || (useLargeIncrement && lockAlt && (sv % incrSmall !== 0));
+                    || (isLarge && lockAlt && (sv % incrSmall !== 0));
                 if (!needsCustomSnap) {
                     return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
                 }
@@ -7861,25 +9726,39 @@
                     for (let i = 0; i < this.stops.length; i++) {
                         const s = this.stops.peek(i);
                         if (typeof s === 'number' && isFinite(s)) {
-                            stopSet.add(Math.round(s));
+                            const roundedStop = Math.round(s);
+                            // A4: Bypass MSFS 2024 GarminAutopilot altSelectStops minimums when turning outer knob UP
+                            if (isLarge && dirSign > 0 && minStop !== null && Math.abs(roundedStop - minStop) <= 1) {
+                                continue;
+                            }
+                            stopSet.add(roundedStop);
                         }
                     }
                 }
-                if (minStop !== null) {
+                // Real G1000 NXi behavior (A1):
+                // - Outer knob (1,000-ft) going DOWN (dirSign < 0): snaps to descent stepdowns (never missed-approach
+                //   climb altitudes), active minimums, and 1,000-ft multiples.
+                // - Outer knob (1,000-ft) going UP (dirSign > 0): approach altitudes & minimums are NOT stops — snaps
+                //   cleanly to 1,000-ft multiples when stepping off a stepdown/MDA, or preserves non-stepdown 100-ft offsets.
+                // - Inner knob (100-ft): snaps to active minimums in both directions for fine-tuning.
+                if (minStop !== null && (!isLarge || dirSign < 0)) {
                     stopSet.add(minStop);
                 }
-                if (useLargeIncrement) {
-                    for (let i = 0; i < apprStops.length; i++) {
-                        stopSet.add(apprStops[i]);
+                if (isLarge && dirSign < 0) {
+                    for (let i = 0; i < descentStops.length; i++) {
+                        stopSet.add(descentStops[i]);
                     }
                 }
 
-                const dirSign = delta > 0 ? 1 : -1;
                 let gridTarget;
-                if (useLargeIncrement) {
-                    // Never downgrade outer-knob (1000-ft) rotation to 100-ft when sitting on a non-100-multiple MDA/stepdown.
-                    // When on/near an approach (or stepping off a non-100 stop), align baseline to 1000-ft multiples interleaved with stops.
-                    if (apprStops.length > 0 || (minStop !== null && Math.abs(sv - minStop) < 1) || (lockAlt && (sv % incrSmall !== 0))) {
+                if (isLarge) {
+                    // A3: Only realign to 1,000-ft multiples when stepping OFF a non-100-ft stop (e.g. 780 -> 1000),
+                    // sitting on active minimums, or sitting on an approach descent stepdown (e.g. 2300 -> 3000 / 2000).
+                    // Valid non-stepdown 100-ft offsets (e.g. VFR/ATC 2500 or 3500) preserve their 100-ft offset!
+                    const isOnMinStop = minStop !== null && Math.abs(sv - minStop) < 1;
+                    const isOnDescentStop = descentStops.indexOf(sv) >= 0;
+                    const isOff100Grid = lockAlt && (sv % incrSmall !== 0);
+                    if (isOff100Grid || isOnMinStop || isOnDescentStop) {
                         const extraSteps = (Math.abs(delta) > 1) ? ((Math.abs(delta) - 1) * dirSign * incrLarge) : 0;
                         gridTarget = (dirSign > 0
                             ? (Math.ceil((sv + 1) / incrLarge) * incrLarge)
@@ -7948,6 +9827,20 @@
 
     let lastManualCdiSwitchMs = 0;
 
+    function hydrateNavLlaFromSimVar(dir, index) {
+        try {
+            if (!dir || !dir.navLla || dir.navLla.get() !== null || typeof dir.navLla.onEventConsumed !== 'function') {
+                return;
+            }
+            const llaUnit = (sdk.SimVarValueType && sdk.SimVarValueType.LLA) ? sdk.SimVarValueType.LLA : 'latlongalt';
+            const lla = SimVar.GetSimVarValue('NAV VOR LATLONALT:' + index, llaUnit);
+            if (lla && typeof lla === 'object' && typeof lla.lat === 'number' && typeof lla.long === 'number'
+                && isFinite(lla.lat) && isFinite(lla.long) && (lla.lat !== 0 || lla.long !== 0)) {
+                dir.navLla.onEventConsumed(lla);
+            }
+        } catch (e) {}
+    }
+
     function hydrateNavDirectorConsumersFromSimVars(dir, index) {
         try {
             if (!dir || typeof SimVar === 'undefined' || typeof SimVar.GetSimVarValue !== 'function') {
@@ -7988,6 +9881,7 @@
             if (dir.navMagVar && dir.navMagVar.get() === 0 && isFinite(magVar) && magVar !== 0 && typeof dir.navMagVar.onEventConsumed === 'function') {
                 dir.navMagVar.onEventConsumed(magVar);
             }
+            hydrateNavLlaFromSimVar(dir, index);
         } catch (e) {}
     }
 
@@ -8016,10 +9910,84 @@
                 dir.navGsAngle.onEventConsumed(gsAngle);
             }
             const gsErr = Number(SimVar.GetSimVarValue('NAV GLIDE SLOPE ERROR:' + index, sdk.SimVarValueType.Degree));
-            if (dir.navGsError && (dir.navGsError.get() === null || dir.navGsError.get() === 0) && hasGs && isFinite(gsErr) && typeof dir.navGsError.onEventConsumed === 'function') {
+            if (dir.navGsError && (dir.navGsError.get() === null || dir.navGsError.get() === 0) && hasGs && sig > 0 && isFinite(gsErr) && typeof dir.navGsError.onEventConsumed === 'function') {
                 dir.navGsError.onEventConsumed(gsErr);
             }
+            hydrateNavLlaFromSimVar(dir, index);
         } catch (e) {}
+    }
+
+    function resolveApproachFinalCourseMag(seg, fafSegIdx, details, fallbackLat, fallbackLon) {
+        try {
+            const missedFlag = (sdk.LegDefinitionFlags && sdk.LegDefinitionFlags.MissedApproach) ? sdk.LegDefinitionFlags.MissedApproach : 2;
+            const mapFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.MAP) ? sdk.FixTypeFlags.MAP : 4;
+            const toMag = function (crsDeg, isTrue, lat, lon) {
+                if (!isTrue) {
+                    return crsDeg;
+                }
+                if (typeof MagVar !== 'undefined' && typeof MagVar.trueToMagnetic === 'function') {
+                    return MagVar.trueToMagnetic(crsDeg, lat || 0, lon || 0);
+                }
+                return crsDeg;
+            };
+
+            let fafLeg = (seg && Array.isArray(seg.legs) && fafSegIdx >= 0 && fafSegIdx < seg.legs.length) ? seg.legs[fafSegIdx] : null;
+            let mapLeg = null;
+            if (seg && Array.isArray(seg.legs)) {
+                const startIdx = fafSegIdx >= 0 ? fafSegIdx + 1 : 0;
+                for (let i = startIdx; i < seg.legs.length; i++) {
+                    const ld = seg.legs[i];
+                    if (!ld || !ld.leg) continue;
+                    if ((ld.flags & missedFlag) !== 0) break;
+                    if (!mapLeg) {
+                        mapLeg = ld;
+                    }
+                    const fixIcao = ld.leg.fixIcao ? String(ld.leg.fixIcao) : '';
+                    if (((ld.leg.fixTypeFlags || 0) & mapFlag) !== 0 || fixIcao.charAt(0) === 'R') {
+                        mapLeg = ld;
+                        break;
+                    }
+                }
+            }
+
+            const refLat = (fafLeg && fafLeg.calculated && isFinite(fafLeg.calculated.endLat))
+                ? fafLeg.calculated.endLat
+                : ((details && details.runway && isFinite(details.runway.latitude)) ? details.runway.latitude : (fallbackLat || 0));
+            const refLon = (fafLeg && fafLeg.calculated && isFinite(fafLeg.calculated.endLon))
+                ? fafLeg.calculated.endLon
+                : ((details && details.runway && isFinite(details.runway.longitude)) ? details.runway.longitude : (fallbackLon || 0));
+
+            if (mapLeg && mapLeg.leg && typeof mapLeg.leg.course === 'number' && isFinite(mapLeg.leg.course) && mapLeg.leg.course > 0) {
+                return toMag(mapLeg.leg.course, !!mapLeg.leg.trueDegrees, refLat, refLon);
+            }
+            if (fafLeg && fafLeg.leg && typeof fafLeg.leg.course === 'number' && isFinite(fafLeg.leg.course) && fafLeg.leg.course > 0) {
+                return toMag(fafLeg.leg.course, !!fafLeg.leg.trueDegrees, refLat, refLon);
+            }
+            if (mapLeg && mapLeg.calculated && typeof mapLeg.calculated.initialDtk === 'number' && isFinite(mapLeg.calculated.initialDtk)) {
+                return mapLeg.calculated.initialDtk;
+            }
+            if (fafLeg && fafLeg.calculated && typeof fafLeg.calculated.initialDtk === 'number' && isFinite(fafLeg.calculated.initialDtk)) {
+                return fafLeg.calculated.initialDtk;
+            }
+            if (fafLeg && fafLeg.calculated && isFinite(fafLeg.calculated.endLat) && isFinite(fafLeg.calculated.endLon)
+                && mapLeg && mapLeg.calculated && isFinite(mapLeg.calculated.endLat) && isFinite(mapLeg.calculated.endLon)
+                && sdk.GeoPoint) {
+                const p1 = new sdk.GeoPoint(fafLeg.calculated.endLat, fafLeg.calculated.endLon);
+                const trueBrg = p1.bearingTo(mapLeg.calculated.endLat, mapLeg.calculated.endLon);
+                if (typeof trueBrg === 'number' && isFinite(trueBrg)) {
+                    return toMag(trueBrg, true, fafLeg.calculated.endLat, fafLeg.calculated.endLon);
+                }
+            }
+            if (details && details.runway) {
+                if (typeof details.runway.course === 'number' && isFinite(details.runway.course)) {
+                    return toMag(details.runway.course, true, refLat, refLon);
+                }
+                if (typeof details.runway.direction === 'number' && details.runway.direction >= 1 && details.runway.direction <= 36) {
+                    return details.runway.direction * 10;
+                }
+            }
+        } catch (e) {}
+        return null;
     }
 
     function wireAutopilotInstanceForNavToNav(ap) {
@@ -8102,21 +10070,30 @@
 
     function installIlsNavToNavFix(binder) {
         try {
-            // 1. Track manual CDI switches (PFD CDI softkey / hardware GPS-NAV toggle) + FMA telemetry on MFD
+            // 1. Track manual CDI switches (PFD CDI softkey / hardware GPS-NAV toggle / non-transfer cdi_src_set) + FMA telemetry on MFD
             if (binder && binder.bus) {
                 const sub = binder.bus.getSubscriber();
-                const markManualCdi = function () {
-                    lastManualCdiSwitchMs = Date.now();
+                const getLiveN2NMgr = function () {
                     try {
                         const mfdEl = (typeof document !== 'undefined' && document.querySelector) ? document.querySelector('wtg1000-mfd') : null;
-                        const mgr = mfdEl && mfdEl.autopilot && mfdEl.autopilot.navToNavManager;
-                        if (mgr) {
-                            mgr._wtHoldGpssUntilLocCapture = false;
-                        }
-                    } catch (e) {}
+                        return mfdEl && mfdEl.autopilot && mfdEl.autopilot.navToNavManager ? mfdEl.autopilot.navToNavManager : null;
+                    } catch (e) {
+                        return null;
+                    }
+                };
+                const markManualCdi = function () {
+                    const mgr = getLiveN2NMgr();
+                    if (mgr && mgr.isSourceChanging) {
+                        return;
+                    }
+                    lastManualCdiSwitchMs = Date.now();
+                    if (mgr) {
+                        mgr._wtHoldGpssUntilLocCapture = false;
+                    }
                 };
                 sub.on('cdi_src_switch').handle(markManualCdi);
                 sub.on('cdi_src_gps_toggle').handle(markManualCdi);
+                sub.on('cdi_src_set').handle(markManualCdi);
 
                 if (isMfdContext) {
                     sub.on('fma_data').handle(function (fma) {
@@ -8135,12 +10112,15 @@
                 }
             }
 
+            // Install stock AFCS, VNAV, Alerter, FMA, and Altimeter fixes on both MFD and PFD (and v1/v2 where applicable)
+            installStockAfcsAndAlerterFixes(binder);
+
             // MSFS 2024 WTG1000v2 natively uses NavToNavManager2; leave v2 nav/gs directors and NavToNavManager2 untouched
             if (isWtg1000V2Runtime()) {
                 return;
             }
 
-            // 2. Patch APNavDirector & APGSDirector so ConsumerValue 1-frame 0 MHz handoff & subscription races never drop LOC/GS
+            // 2. Patch APNavDirector, APBackCourseDirector, & APGSDirector so ConsumerValue 1-frame 0 MHz handoff & subscription races never drop LOC/BC/GS
             if (sdk.APNavDirector && sdk.APNavDirector.prototype && !sdk.APNavDirector.prototype.__wtg1000NavDirPatched) {
                 const navProto = sdk.APNavDirector.prototype;
                 navProto.__wtg1000NavDirPatched = true;
@@ -8196,6 +10176,86 @@
                 };
             }
 
+            // B7: Patch APBackCourseDirector for the same 1-frame ConsumerValue reset-to-0 race as APNavDirector
+            if (sdk.APBackCourseDirector && sdk.APBackCourseDirector.prototype && !sdk.APBackCourseDirector.prototype.__wtg1000BcDirPatched) {
+                const bcProto = sdk.APBackCourseDirector.prototype;
+                bcProto.__wtg1000BcDirPatched = true;
+                const origBcOnCdi = bcProto.onCdiSourceChanged;
+                const origBcUpdateData = bcProto.updateNavData;
+                const origBcArm = bcProto.arm;
+                const origBcActivate = bcProto.activate;
+                const origBcUpdate = bcProto.update;
+
+                if (typeof origBcOnCdi === 'function') {
+                    bcProto.onCdiSourceChanged = function (source) {
+                        origBcOnCdi.call(this, source);
+                        if (source && source.type === sdk.NavSourceType.Nav && source.index >= 1 && source.index <= 4) {
+                            hydrateNavDirectorConsumersFromSimVars(this, source.index);
+                        }
+                    };
+                }
+                if (typeof origBcUpdateData === 'function') {
+                    bcProto.updateNavData = function () {
+                        if (this.navSource && this.navSource.type === sdk.NavSourceType.Nav && this.navSource.index >= 1 && this.navSource.index <= 4) {
+                            if ((this.navFrequency && this.navFrequency.get() === 0)
+                                || (this.navHasLoc && !this.navHasLoc.get() && typeof SimVar !== 'undefined' && !!SimVar.GetSimVarValue('NAV HAS LOCALIZER:' + this.navSource.index, sdk.SimVarValueType.Bool))) {
+                                hydrateNavDirectorConsumersFromSimVars(this, this.navSource.index);
+                            }
+                        }
+                        return origBcUpdateData.call(this);
+                    };
+                }
+                if (typeof origBcArm === 'function') {
+                    bcProto.arm = function () {
+                        if (this.navSource && this.navSource.type === sdk.NavSourceType.Nav && this.navSource.index >= 1 && this.navSource.index <= 4) {
+                            if (typeof this.updateNavData === 'function') {
+                                this.updateNavData();
+                            }
+                        }
+                        return origBcArm.call(this);
+                    };
+                }
+                if (typeof origBcActivate === 'function') {
+                    bcProto.activate = function () {
+                        if (this.forceNavSource === undefined && this.apValues && this.apValues.cdiSource) {
+                            const curCdi = this.apValues.cdiSource.get();
+                            if (curCdi && curCdi.type === sdk.NavSourceType.Nav
+                                && (this.navSource.type !== curCdi.type || this.navSource.index !== curCdi.index)) {
+                                this.onCdiSourceChanged(curCdi);
+                            }
+                        }
+                        if (typeof this.updateNavData === 'function') {
+                            this.updateNavData();
+                        }
+                        origBcActivate.call(this);
+                        if (this.activateNavData && this.navData && this.navData.frequency > 0 && this.activateNavData.frequency === 0) {
+                            Object.assign(this.activateNavData.navSource, this.navData.navSource);
+                            this.activateNavData.frequency = this.navData.frequency;
+                        }
+                    };
+                }
+                if (typeof origBcUpdate === 'function') {
+                    bcProto.update = function () {
+                        if (this.state === sdk.DirectorState.Active) {
+                            if (typeof this.updateNavData === 'function') {
+                                this.updateNavData();
+                            }
+                            if (this.activateNavData && this.navData && this.navData.navSource.type === sdk.NavSourceType.Nav
+                                && this.navData.navSource.index >= 1 && this.navData.frequency > 0) {
+                                if (this.activateNavData.navSource.index === 0) {
+                                    Object.assign(this.activateNavData.navSource, this.navData.navSource);
+                                }
+                                if (this.activateNavData.navSource.index === this.navData.navSource.index
+                                    && (this.activateNavData.frequency === 0 || Math.abs(this.navData.frequency - this.activateNavData.frequency) < 0.005)) {
+                                    this.activateNavData.frequency = this.navData.frequency;
+                                }
+                            }
+                        }
+                        return origBcUpdate.call(this);
+                    };
+                }
+            }
+
             if (sdk.APGSDirector && sdk.APGSDirector.prototype && !sdk.APGSDirector.prototype.__wtg1000GsDirPatched) {
                 const gsProto = sdk.APGSDirector.prototype;
                 gsProto.__wtg1000GsDirPatched = true;
@@ -8212,7 +10272,9 @@
                 };
                 gsProto.updateNavData = function () {
                     if (this.navSource && this.navSource.type === sdk.NavSourceType.Nav && this.navSource.index >= 1 && this.navSource.index <= 4) {
-                        if (this.navFrequency.get() === 0 || (!this.navHasGs.get() && typeof SimVar !== 'undefined' && !!SimVar.GetSimVarValue('NAV HAS GLIDE SLOPE:' + this.navSource.index, sdk.SimVarValueType.Bool))) {
+                        if (this.navFrequency.get() === 0
+                            || (this.navLla && this.navLla.get() === null)
+                            || (!this.navHasGs.get() && typeof SimVar !== 'undefined' && !!SimVar.GetSimVarValue('NAV HAS GLIDE SLOPE:' + this.navSource.index, sdk.SimVarValueType.Bool))) {
                             hydrateGsDirectorConsumersFromSimVars(this, this.navSource.index);
                         }
                     }
@@ -8251,29 +10313,21 @@
                 };
             }
 
-            if (sdk.LNavDirector && sdk.LNavDirector.prototype && !sdk.LNavDirector.prototype.__wtg1000LnavDirPatched) {
-                const lnavDirProto = sdk.LNavDirector.prototype;
-                lnavDirProto.__wtg1000LnavDirPatched = true;
-                const origLnavDirUpdate = lnavDirProto.update;
-                lnavDirProto.update = function () {
-                    origLnavDirUpdate.call(this);
-                    if (this.state === sdk.DirectorState.Active && this.apValues && this.apValues.cdiSource) {
-                        const cdi = this.apValues.cdiSource.get();
-                        const inXfer = !!(this.apValues.navToNavTransferInProgress && this.apValues.navToNavTransferInProgress());
-                        if (cdi && cdi.type !== sdk.NavSourceType.Gps && !inXfer) {
-                            this.deactivate();
-                        }
-                    }
-                };
-            }
-
             // 3. Patch GarminNavToNavManager prototype for reliable arming, auto-switching, and seamless LOC + GS transfer
             const garmin = window.garminsdk;
             if (garmin && garmin.GarminNavToNavManager && garmin.GarminNavToNavManager.prototype
                 && !garmin.GarminNavToNavManager.prototype.__wtg1000N2NPatched) {
                 const n2nProto = garmin.GarminNavToNavManager.prototype;
                 n2nProto.__wtg1000N2NPatched = true;
-                const origCanLocActivate = n2nProto.canLocActivate;
+                const origChangeSource = n2nProto.changeSource;
+
+                if (typeof origChangeSource === 'function') {
+                    n2nProto.changeSource = function () {
+                        this._wtSourceChangeStartMs = Date.now();
+                        this._wtSourceChangeTargetIndex = this.canArmIndex;
+                        return origChangeSource.call(this);
+                    };
+                }
 
                 n2nProto._wtSyncLiveRadioData = function () {
                     try {
@@ -8292,6 +10346,11 @@
                             const hasSig1 = (Number(SimVar.GetSimVarValue('NAV SIGNAL:1', sdk.SimVarValueType.Number)) || 0) > 0;
                             const cdi1 = hasSig1 ? Number(SimVar.GetSimVarValue('NAV CDI:1', sdk.SimVarValueType.Number)) : NaN;
                             this.nav1Cdi = (hasSig1 && isFinite(cdi1)) ? { deviation: cdi1 } : { deviation: null };
+                        } else {
+                            // B7: Clear stale NAV1 state when radio fails / unpowered (f1 === 0)
+                            this.nav1Frequency = 0;
+                            this.nav1Localizer = { isValid: false, course: 0 };
+                            this.nav1Cdi = { deviation: null };
                         }
                         if (f2 > 0) {
                             this.nav2Frequency = Math.round(f2 * 100) / 100;
@@ -8303,6 +10362,11 @@
                             const hasSig2 = (Number(SimVar.GetSimVarValue('NAV SIGNAL:2', sdk.SimVarValueType.Number)) || 0) > 0;
                             const cdi2 = hasSig2 ? Number(SimVar.GetSimVarValue('NAV CDI:2', sdk.SimVarValueType.Number)) : NaN;
                             this.nav2Cdi = (hasSig2 && isFinite(cdi2)) ? { deviation: cdi2 } : { deviation: null };
+                        } else {
+                            // B7: Clear stale NAV2 state when radio fails / unpowered (f2 === 0)
+                            this.nav2Frequency = 0;
+                            this.nav2Localizer = { isValid: false, course: 0 };
+                            this.nav2Cdi = { deviation: null };
                         }
                         const hdg = Number(SimVar.GetSimVarValue('PLANE HEADING DEGREES MAGNETIC', sdk.SimVarValueType.Degree));
                         if (isFinite(hdg)) {
@@ -8349,20 +10413,70 @@
                     }
                 };
 
-                n2nProto.canLocActivate = function () {
-                    this._wtSyncLiveRadioData();
-                    if (origCanLocActivate.call(this)) {
-                        return true;
+                n2nProto._wtResolveExpectedFinalCourseMag = function () {
+                    try {
+                        const flightPlanner = (this.fms && typeof this.fms.get === 'function' && this.fms.get())
+                            ? this.fms.get().flightPlanner
+                            : this.flightPlanner;
+                        let apprSeg = null;
+                        let fafSegIdx = -1;
+                        if (flightPlanner && typeof flightPlanner.hasActiveFlightPlan === 'function' && flightPlanner.hasActiveFlightPlan()) {
+                            const plan = flightPlanner.getActiveFlightPlan();
+                            if (plan && typeof plan.segmentsOfType === 'function') {
+                                const missedFlag = (sdk.LegDefinitionFlags && sdk.LegDefinitionFlags.MissedApproach) ? sdk.LegDefinitionFlags.MissedApproach : 2;
+                                const fafFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.FAF) ? sdk.FixTypeFlags.FAF : 8;
+                                for (const s of plan.segmentsOfType(sdk.FlightPlanSegmentType.Approach)) {
+                                    if (!s || !Array.isArray(s.legs) || s.legs.length === 0) continue;
+                                    apprSeg = s;
+                                    for (let i = 0; i < s.legs.length; i++) {
+                                        const ld = s.legs[i];
+                                        if (!ld || !ld.leg) continue;
+                                        if ((ld.flags & missedFlag) !== 0) break;
+                                        if ((ld.leg.fixTypeFlags & fafFlag) !== 0) {
+                                            fafSegIdx = i;
+                                            break;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        const pLat = this.planePos ? this.planePos.lat : 0;
+                        const pLon = this.planePos ? this.planePos.lon : 0;
+                        return resolveApproachFinalCourseMag(apprSeg, fafSegIdx, this.approachDetails, pLat, pLon);
+                    } catch (e) {
+                        return null;
                     }
+                };
+
+                n2nProto.canLocActivate = function (expectedCourseMag) {
+                    this._wtSyncLiveRadioData();
                     if (this.canArmIndex < 1) {
                         return false;
                     }
                     const cdi = this.canArmIndex === 1 ? this.nav1Cdi : this.nav2Cdi;
                     const loc = this.canArmIndex === 1 ? this.nav1Localizer : this.nav2Localizer;
+                    // B2: Check typeof loc.course === 'number' && isFinite(loc.course) so 0 radians (Runway 36 / 000°) is valid!
                     if (cdi && cdi.deviation !== null && cdi.deviation !== undefined && Math.abs(cdi.deviation) < 120
-                        && loc && loc.isValid && loc.course) {
+                        && loc && loc.isValid && typeof loc.course === 'number' && isFinite(loc.course)) {
                         const dtk = loc.course * (180 / Math.PI);
+                        // B1: Reject opposite-end same-frequency localizer (~180° off loaded approach final inbound course)
+                        const refCourse = (typeof expectedCourseMag === 'number' && isFinite(expectedCourseMag))
+                            ? expectedCourseMag
+                            : this._wtResolveExpectedFinalCourseMag();
+                        if (typeof refCourse === 'number' && isFinite(refCourse)) {
+                            const crsDiff = Math.abs(sdk.NavMath.diffAngle(dtk, refCourse));
+                            if (crsDiff > 35) {
+                                return false;
+                            }
+                        }
                         const headingDiff = sdk.NavMath.diffAngle(this.currentHeading, dtk);
+                        if (cdi.deviation > 0 && cdi.deviation < 65 && headingDiff < 0 && headingDiff > -90) {
+                            return true;
+                        }
+                        if (cdi.deviation < 0 && cdi.deviation > -65 && headingDiff > 0 && headingDiff < 90) {
+                            return true;
+                        }
                         // Also capture when already established near centerline (e.g. crabbing into crosswind on GPSS)
                         if (Math.abs(cdi.deviation) < 65 && Math.abs(headingDiff) < 35) {
                             return true;
@@ -8417,21 +10531,38 @@
                     if (isHoldLegType(currentLeg.leg.type) || currentLeg.leg.type === Lt.PI) {
                         return;
                     }
-                    // Find FAF leg in Approach segment; ensure no hold or procedure turn remains ahead of currentLeg before FAF
+                    // B1: Locate FAF leg in Approach segment; require active leg to BE the FAF leg (or VTF final leg),
+                    // never earlier IAF/IF transition legs and NEVER after passing FAF!
                     const fafFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.FAF) ? sdk.FixTypeFlags.FAF : 8;
-                    let fafLeg = null;
-                    for (let i = segLegIdx; i < seg.legs.length; i++) {
+                    const mapFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.MAP) ? sdk.FixTypeFlags.MAP : 4;
+                    let fafSegIdx = -1;
+                    for (let i = 0; i < seg.legs.length; i++) {
                         const ld = seg.legs[i];
                         if (!ld || !ld.leg) continue;
                         if ((ld.flags & missedFlag) !== 0) break;
-                        if (i > segLegIdx && (isHoldLegType(ld.leg.type) || ld.leg.type === Lt.PI)) {
-                            return;
-                        }
                         if ((ld.leg.fixTypeFlags & fafFlag) !== 0) {
-                            fafLeg = ld;
+                            fafSegIdx = i;
                             break;
                         }
                     }
+                    const isVtf = !!(this.approachDetails && this.approachDetails.isVtf);
+                    if (fafSegIdx >= 0) {
+                        if (segLegIdx !== fafSegIdx) {
+                            return;
+                        }
+                    } else {
+                        if (!isVtf) {
+                            return;
+                        }
+                        for (let i = 0; i < segLegIdx; i++) {
+                            const prev = seg.legs[i];
+                            if (prev && prev.leg && ((prev.leg.fixTypeFlags & mapFlag) !== 0)) {
+                                return;
+                            }
+                        }
+                    }
+
+                    const fafLeg = fafSegIdx >= 0 ? seg.legs[fafSegIdx] : null;
                     const refLeg = fafLeg || currentLeg;
                     let distToFafNm = 5;
                     if (refLeg.calculated && typeof refLeg.calculated.endLat === 'number' && typeof refLeg.calculated.endLon === 'number') {
@@ -8450,11 +10581,13 @@
                         }
                     }
 
-                    if (distToFafNm < 15 && this.canLocActivate()) {
+                    const expectedCourseMag = resolveApproachFinalCourseMag(seg, fafSegIdx, this.approachDetails, this.planePos.lat, this.planePos.lon);
+                    if (distToFafNm < 15 && this.canLocActivate(expectedCourseMag)) {
                         const ap = this._wtAutopilot;
                         this._wtPreSwitch = {
                             wasLocArmed: this.apValues.lateralArmed.get() === sdk.APLateralModes.LOC,
                             wasGpssActive: this.apValues.lateralActive.get() === sdk.APLateralModes.GPSS,
+                            wasGpssArmed: this.apValues.lateralArmed.get() === sdk.APLateralModes.GPSS,
                             wasGsArmed: ap ? (ap.verticalApproachArmed === sdk.APVerticalModes.GS) : false,
                             targetIndex: this.canArmIndex,
                             timeMs: Date.now()
@@ -8498,11 +10631,14 @@
                     const pre = this._wtPreSwitch || {
                         wasLocArmed: this.apValues.lateralArmed.get() === sdk.APLateralModes.LOC,
                         wasGpssActive: this.apValues.lateralActive.get() === sdk.APLateralModes.GPSS,
+                        wasGpssArmed: this.apValues.lateralArmed.get() === sdk.APLateralModes.GPSS,
                         wasGsArmed: ap ? (ap.verticalApproachArmed === sdk.APVerticalModes.GS) : false
                     };
 
                     this.navToNavCompleted = true;
                     this.isSourceChanging = false;
+                    this._wtSourceChangeStartMs = 0;
+                    this._wtSourceChangeTargetIndex = 0;
                     if (this.sourceChangeSub && typeof this.sourceChangeSub.pause === 'function') {
                         this.sourceChangeSub.pause();
                     }
@@ -8527,21 +10663,54 @@
                             this._wtHoldGpssUntilLocCapture = true;
                             locDir.arm();
                         }
+                    } else if (pre.wasGpssArmed && !pre.wasGpssActive && !pre.wasLocArmed) {
+                        // B5: HDG (or ROL) active with GPSS armed (without APR) -> cleanly disarm GPSS and arm LOC
+                        // so LNavDirector never trips lateralModeFailed or drops HDG to ROL on CDI switch!
+                        this._wtHoldGpssUntilLocCapture = false;
+                        const gpssDir = ap && ap.lateralModes ? ap.lateralModes.get(sdk.APLateralModes.GPSS) : null;
+                        if (gpssDir && gpssDir.state === sdk.DirectorState.Armed && typeof gpssDir.deactivate === 'function') {
+                            gpssDir.deactivate();
+                        }
+                        if (this.apValues && this.apValues.lateralArmed && this.apValues.lateralArmed.get() === sdk.APLateralModes.GPSS) {
+                            this.apValues.lateralArmed.set(sdk.APLateralModes.NONE);
+                        }
+                        if (locDir && locDir.state === sdk.DirectorState.Inactive && typeof locDir.arm === 'function') {
+                            locDir.arm();
+                        }
                     }
                     safeSetSimVar('L:WTG1000_LAST_N2N_RESULT', 'Number', Number(this.apValues.lateralActive.get() || 0));
                 };
 
+                n2nProto._wtCheckSourceChangeTimeout = function () {
+                    if (!this.isSourceChanging) {
+                        return;
+                    }
+                    const elapsed = this._wtSourceChangeStartMs ? (Date.now() - this._wtSourceChangeStartMs) : 0;
+                    const targetChanged = this._wtSourceChangeTargetIndex > 0 && this.canArmIndex !== this._wtSourceChangeTargetIndex;
+                    if (elapsed > 2500 || this.canArmIndex <= 0 || targetChanged) {
+                        this.isSourceChanging = false;
+                        this._wtSourceChangeStartMs = 0;
+                        this._wtSourceChangeTargetIndex = 0;
+                        if (this.sourceChangeSub && typeof this.sourceChangeSub.pause === 'function') {
+                            this.sourceChangeSub.pause();
+                        }
+                    }
+                };
+
                 n2nProto._wtOnBeforeApUpdate = function () {
-                    // If the pilot switched CDI back to GPS and LOC is actively armed on the scoreboard,
-                    // clear any stale navToNavCompleted flag so re-intercepting the localizer always captures LOC!
-                    if (this.navToNavCompleted && !this.isSourceChanging && this.apValues) {
+                    // B3: Guard against permanent isSourceChanging latch
+                    this._wtCheckSourceChangeTimeout();
+                    // B4: If the pilot switched CDI back to GPS and LOC is actively armed on the scoreboard,
+                    // honor a 5-second cooldown after manual CDI switches before resetting navToNavCompleted.
+                    const now = Date.now();
+                    if (this.navToNavCompleted && !this.isSourceChanging && this.apValues
+                        && (now - lastManualCdiSwitchMs > 5000)) {
                         const curCdi = this.apValues.cdiSource ? this.apValues.cdiSource.get() : this.activeSource;
                         if (curCdi && curCdi.type === sdk.NavSourceType.Gps
                             && this.apValues.lateralArmed && this.apValues.lateralArmed.get() === sdk.APLateralModes.LOC) {
                             this.navToNavCompleted = false;
                         }
                     }
-                    const now = Date.now();
                     if (!this.navToNavCompleted && !this.isSourceChanging && (!this._wtLastPollMs || now - this._wtLastPollMs >= 250)) {
                         this._wtLastPollMs = now;
                         this.tryAutoSwitchSource();
@@ -8549,6 +10718,8 @@
                 };
 
                 n2nProto._wtOnAfterApUpdate = function () {
+                    // B3: Guard against permanent isSourceChanging latch
+                    this._wtCheckSourceChangeTimeout();
                     if (this.isSourceChanging && this.apValues && this.apValues.cdiSource) {
                         const cur = this.apValues.cdiSource.get();
                         if (cur && cur.type === sdk.NavSourceType.Nav && cur.index === this.canArmIndex) {
@@ -8562,7 +10733,8 @@
                             this._wtHoldGpssUntilLocCapture = false;
                             return;
                         }
-                        // Check if aircraft sequenced past the FAF without capturing LOC -> release hold so GPSS reverts to ROL
+                        // B6: Release hold if aircraft sequenced past the FAF (even if a stepdown fix or non-RWY MAP follows),
+                        // reached RWY, or entered missed approach -> GPSS reverts to ROL
                         try {
                             const fp = (this.fms && typeof this.fms.get === 'function' && this.fms.get())
                                 ? this.fms.get().flightPlanner
@@ -8571,11 +10743,28 @@
                             if (plan && plan.activeLateralLeg >= 0 && plan.activeLateralLeg < plan.length) {
                                 const curLeg = plan.getLeg(plan.activeLateralLeg);
                                 const missedFlag = (sdk.LegDefinitionFlags && sdk.LegDefinitionFlags.MissedApproach) ? sdk.LegDefinitionFlags.MissedApproach : 2;
+                                const fafFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.FAF) ? sdk.FixTypeFlags.FAF : 8;
                                 const fixIcao = (curLeg && curLeg.leg && curLeg.leg.fixIcao) ? String(curLeg.leg.fixIcao) : '';
                                 const isRwy = (sdk.ICAO && typeof sdk.ICAO.getFacilityType === 'function' && sdk.FacilityType)
                                     ? (sdk.ICAO.getFacilityType(fixIcao) === sdk.FacilityType.RWY)
                                     : (fixIcao.charAt(0) === 'R');
-                                if ((curLeg.flags & missedFlag) !== 0 || isRwy) {
+                                let fafGlobalIndex = -1;
+                                if (typeof plan.segmentsOfType === 'function') {
+                                    for (const seg of plan.segmentsOfType(sdk.FlightPlanSegmentType.Approach)) {
+                                        if (!seg || !Array.isArray(seg.legs)) continue;
+                                        for (let i = 0; i < seg.legs.length; i++) {
+                                            const ld = seg.legs[i];
+                                            if (!ld || !ld.leg) continue;
+                                            if ((ld.flags & missedFlag) !== 0) break;
+                                            if ((ld.leg.fixTypeFlags & fafFlag) !== 0) {
+                                                fafGlobalIndex = seg.offset + i;
+                                                break;
+                                            }
+                                        }
+                                        if (fafGlobalIndex >= 0) break;
+                                    }
+                                }
+                                if ((curLeg.flags & missedFlag) !== 0 || isRwy || (fafGlobalIndex >= 0 && plan.activeLateralLeg > fafGlobalIndex)) {
                                     this._wtHoldGpssUntilLocCapture = false;
                                 }
                             }
@@ -8614,9 +10803,12 @@
                         if (!this.__wtg1000NavToNavWired) {
                             wireAutopilotInstanceForNavToNav(this);
                         }
+                        // B4: Only clear navToNavCompleted when actually arming APR, NEVER when turning APR off!
+                        const isAprCurrentlyOn = !!(this.isApproachModeOn && typeof this.isApproachModeOn.get === 'function' && this.isApproachModeOn.get());
+                        const isArmingApr = set === true || (set === undefined && !isAprCurrentlyOn);
                         if (this.navToNavManager && typeof this.navToNavManager.updateState === 'function') {
                             const curCdi = this.apValues && this.apValues.cdiSource ? this.apValues.cdiSource.get() : null;
-                            if (curCdi && curCdi.type === sdk.NavSourceType.Gps && !this.navToNavManager.isSourceChanging) {
+                            if (isArmingApr && curCdi && curCdi.type === sdk.NavSourceType.Gps && !this.navToNavManager.isSourceChanging) {
                                 this.navToNavManager.navToNavCompleted = false;
                             }
                             this.navToNavManager.updateState();
@@ -8637,6 +10829,630 @@
         } catch (e) {
             console.error('WTG1000NxiEnhancements: installIlsNavToNavFix error', e);
         }
+    }
+
+    // =========================================================================
+    // 17b. Stock AFCS, VNAV, Altitude Alerter, FMA, and Altimeter Bug Fixes
+    //      Applies cleanly on both MFD and PFD (WTG1000 v1 & v2 compatible)
+    // =========================================================================
+
+    function installStockAfcsAndAlerterFixes(binder) {
+        const garmin = window.garminsdk;
+        const mfdMod = window.g1000nximfd;
+        const pfdMod = window.g1000nxipfd;
+
+        // B2: Ensure stock GarminNavToNavManager.prototype.canLocActivate handles 0 rad (Runway 36 / 000°) on both v1 & v2 runtimes
+        try {
+            if (garmin && garmin.GarminNavToNavManager && garmin.GarminNavToNavManager.prototype
+                && !garmin.GarminNavToNavManager.prototype.__wtg1000ZeroRadPatched) {
+                const n2nV2Proto = garmin.GarminNavToNavManager.prototype;
+                n2nV2Proto.__wtg1000ZeroRadPatched = true;
+                const origV2CanLocActivate = n2nV2Proto.canLocActivate;
+                if (typeof origV2CanLocActivate === 'function') {
+                    n2nV2Proto.canLocActivate = function () {
+                        if (origV2CanLocActivate.call(this)) {
+                            return true;
+                        }
+                        if (this.canArmIndex < 1) {
+                            return false;
+                        }
+                        const cdi = this.canArmIndex === 1 ? this.nav1Cdi : this.nav2Cdi;
+                        const loc = this.canArmIndex === 1 ? this.nav1Localizer : this.nav2Localizer;
+                        if (cdi && cdi.deviation !== null && cdi.deviation !== undefined && Math.abs(cdi.deviation) < 127
+                            && loc && loc.isValid && typeof loc.course === 'number' && isFinite(loc.course) && loc.course === 0) {
+                            const headingDiff = sdk.NavMath.diffAngle(this.currentHeading, 0);
+                            if (cdi.deviation > 0 && cdi.deviation < 65 && headingDiff < 0 && headingDiff > -90) {
+                                return true;
+                            }
+                            if (cdi.deviation < 0 && cdi.deviation > -65 && headingDiff > 0 && headingDiff < 90) {
+                                return true;
+                            }
+                            if (Math.abs(cdi.deviation) < 35 && Math.abs(headingDiff) < 20) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S1: G1000Autopilot.prototype.onAfterUpdate -> also update approach & NAV mode state when no external AP installed
+        try {
+            const g1000ApClasses = [];
+            if (mfdMod && mfdMod.G1000Autopilot && mfdMod.G1000Autopilot.prototype) {
+                g1000ApClasses.push(mfdMod.G1000Autopilot);
+            }
+            if (pfdMod && pfdMod.G1000Autopilot && pfdMod.G1000Autopilot.prototype && g1000ApClasses.indexOf(pfdMod.G1000Autopilot) < 0) {
+                g1000ApClasses.push(pfdMod.G1000Autopilot);
+            }
+            for (let i = 0; i < g1000ApClasses.length; i++) {
+                const proto = g1000ApClasses[i].prototype;
+                if (proto.__wtg1000S1Patched || typeof proto.onAfterUpdate !== 'function') {
+                    continue;
+                }
+                proto.__wtg1000S1Patched = true;
+                const origOnAfterUpdate = proto.onAfterUpdate;
+                proto.onAfterUpdate = function () {
+                    const extInstalled = !!(this.externalAutopilotInstalled
+                        && typeof this.externalAutopilotInstalled.get === 'function'
+                        && this.externalAutopilotInstalled.get());
+                    if (!extInstalled) {
+                        if (typeof this.updateApproachModeState === 'function') {
+                            this.updateApproachModeState();
+                        }
+                        if (typeof this.updateNavModeState === 'function') {
+                            this.updateNavModeState();
+                        }
+                    }
+                    return origOnAfterUpdate.call(this);
+                };
+            }
+        } catch (e) {}
+
+        // S2 & S7: APAltCapDirector — require direction alignment on activation (S2) & deactivate if Selected Alt changes during capture (S7)
+        try {
+            if (sdk.APAltCapDirector) {
+                // S2 (static default shouldActivate)
+                if (typeof sdk.APAltCapDirector.shouldActivate === 'function' && !sdk.APAltCapDirector.__wtg1000S2StaticPatched) {
+                    sdk.APAltCapDirector.__wtg1000S2StaticPatched = true;
+                    const origStaticShouldAct = sdk.APAltCapDirector.shouldActivate;
+                    sdk.APAltCapDirector.shouldActivate = function (vs, targetAltitude, currentAltitude) {
+                        if (isFinite(vs) && isFinite(targetAltitude) && isFinite(currentAltitude)
+                            && Math.abs(targetAltitude - currentAltitude) > 25
+                            && (targetAltitude - currentAltitude) * vs < -50) {
+                            return false;
+                        }
+                        return origStaticShouldAct.call(this, vs, targetAltitude, currentAltitude);
+                    };
+                }
+                const altCapProto = sdk.APAltCapDirector.prototype;
+                if (altCapProto && !altCapProto.__wtg1000S2S7Patched) {
+                    altCapProto.__wtg1000S2S7Patched = true;
+                    // S2 (prototype shouldActivate if defined on a runtime/subclass)
+                    if (typeof altCapProto.shouldActivate === 'function') {
+                        const origProtoShouldAct = altCapProto.shouldActivate;
+                        altCapProto.shouldActivate = function (vs, targetAltitude, currentAltitude) {
+                            if (isFinite(vs) && isFinite(targetAltitude) && isFinite(currentAltitude)
+                                && Math.abs(targetAltitude - currentAltitude) > 25
+                                && (targetAltitude - currentAltitude) * vs < -50) {
+                                return false;
+                            }
+                            return origProtoShouldAct.call(this, vs, targetAltitude, currentAltitude);
+                        };
+                    }
+                    // S2 (tryActivate guard — also covers pre-constructed instances & custom options.shouldActivate)
+                    const origTryActivate = altCapProto.tryActivate;
+                    if (typeof origTryActivate === 'function') {
+                        altCapProto.tryActivate = function () {
+                            const target = this.apValues && this.apValues.selectedAltitude ? this.apValues.selectedAltitude.get() : NaN;
+                            const vs = (typeof SimVar !== 'undefined' && typeof SimVar.GetSimVarValue === 'function')
+                                ? Number(SimVar.GetSimVarValue('VERTICAL SPEED', sdk.SimVarValueType.FPM))
+                                : 0;
+                            const current = (typeof SimVar !== 'undefined' && typeof SimVar.GetSimVarValue === 'function')
+                                ? Number(SimVar.GetSimVarValue('INDICATED ALTITUDE', sdk.SimVarValueType.Feet))
+                                : NaN;
+                            if (isFinite(target) && isFinite(current) && isFinite(vs)
+                                && Math.abs(target - current) > 25
+                                && (target - current) * vs < -50) {
+                                return;
+                            }
+                            return origTryActivate.call(this);
+                        };
+                    }
+                    // S7: Track captured selected altitude; deactivate capture if pilot dials Selected Altitude away
+                    const origAltCapActivate = altCapProto.activate;
+                    if (typeof origAltCapActivate === 'function') {
+                        altCapProto.activate = function (vs, alt) {
+                            this._wtCapturedSelectedAlt = (this.apValues && this.apValues.selectedAltitude)
+                                ? this.apValues.selectedAltitude.get()
+                                : NaN;
+                            return origAltCapActivate.call(this, vs, alt);
+                        };
+                    }
+                    const origAltCapDeactivate = altCapProto.deactivate;
+                    if (typeof origAltCapDeactivate === 'function') {
+                        altCapProto.deactivate = function (captured) {
+                            this._wtCapturedSelectedAlt = NaN;
+                            return origAltCapDeactivate.call(this, captured);
+                        };
+                    }
+                    const origAltCapUpdate = altCapProto.update;
+                    if (typeof origAltCapUpdate === 'function') {
+                        altCapProto.update = function () {
+                            if (this.state === sdk.DirectorState.Active && this.apValues && this.apValues.selectedAltitude) {
+                                const curSelAlt = this.apValues.selectedAltitude.get();
+                                if (!isFinite(this._wtCapturedSelectedAlt)) {
+                                    this._wtCapturedSelectedAlt = curSelAlt;
+                                } else if (isFinite(curSelAlt) && Math.abs(curSelAlt - this._wtCapturedSelectedAlt) >= 1) {
+                                    this.deactivate(false);
+                                    return;
+                                }
+                            }
+                            return origAltCapUpdate.call(this);
+                        };
+                    }
+                }
+            }
+        } catch (e) {}
+
+        // S3: PFD AltitudeAlertController — auto-arm airborne/off-approach, hand-flying 200-ft deviation, >1010-ft reset
+        try {
+            if (pfdMod && pfdMod.AltitudeAlertController && pfdMod.AltitudeAlertController.prototype
+                && !pfdMod.AltitudeAlertController.prototype.__wtg1000S3Patched) {
+                const aacProto = pfdMod.AltitudeAlertController.prototype;
+                const origUpdateAlerter = aacProto.updateAltitudeAlerter;
+                if (typeof origUpdateAlerter === 'function') {
+                    aacProto.__wtg1000S3Patched = true;
+                    const AAS = pfdMod.AltAlertState || {
+                        DISABLED: 0, ARMED: 1, WITHIN_1000: 2, WITHIN_200: 3, CAPTURED: 4, DEVIATION_200: 5
+                    };
+                    aacProto.updateAltitudeAlerter = function () {
+                        if (this.isOnGround || this.approachActive || isNaN(this.selectedAltitude)) {
+                            this.alerterState.set(AAS.DISABLED);
+                            return;
+                        }
+                        let state = this.alerterState.get();
+                        // Re-arm automatically after takeoff or go-around without requiring ALT knob turn
+                        if (state === AAS.DISABLED) {
+                            this.targetAltitude = this.selectedAltitude;
+                            this.alerterState.set(AAS.ARMED);
+                            state = AAS.ARMED;
+                        }
+                        if (state === AAS.ARMED) {
+                            this.targetAltitude = this.selectedAltitude;
+                        }
+                        const deltaAlt = Math.abs(this.targetAltitude - this.altitude);
+                        // Reset WITHIN_1000 back to ARMED if aircraft moves > 1010 ft away from target
+                        if (state === AAS.WITHIN_1000 && this.targetAltitude == this.selectedAltitude && deltaAlt > 1010) {
+                            this.alerterState.set(AAS.ARMED);
+                            return;
+                        }
+                        // Trigger DEVIATION_200 from CAPTURED even when hand-flying (!this.altitudeLocked)
+                        if (state === AAS.CAPTURED && this.targetAltitude == this.selectedAltitude && deltaAlt > 210) {
+                            this.alerterState.set(AAS.DEVIATION_200);
+                            return;
+                        }
+                        return origUpdateAlerter.call(this);
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S4 & S9: GarminVNavComputer & GarminVNavManager2 — sync L:XMLVAR_VNAVButtonValue=0 on inactive/failed VNAV (S4)
+        //          and fix inverted activePathConstraint.isPathEnd non-PATH ALTV re-arm bug (S9)
+        try {
+            const vnavActiveState = (sdk.VNavState && sdk.VNavState.Enabled_Active !== undefined) ? sdk.VNavState.Enabled_Active : 2;
+            if (garmin && garmin.GarminVNavComputer && garmin.GarminVNavComputer.prototype
+                && !garmin.GarminVNavComputer.prototype.__wtg1000S4S9Patched) {
+                const vnavProto = garmin.GarminVNavComputer.prototype;
+                vnavProto.__wtg1000S4S9Patched = true;
+                const origVnavTryAct = vnavProto.tryActivate;
+                const origVnavTryDeact = vnavProto.tryDeactivate;
+                const origVnavSetState = vnavProto.setState;
+                const origTrackDescent = vnavProto.trackDescent;
+                const origActivateAltCap = vnavProto.activateAltCap;
+
+                if (typeof origVnavTryAct === 'function') {
+                    vnavProto.tryActivate = function () {
+                        const res = origVnavTryAct.call(this);
+                        if (this.state !== vnavActiveState) {
+                            safeSetSimVar('L:XMLVAR_VNAVButtonValue', 'Bool', 0);
+                        }
+                        return res;
+                    };
+                }
+                if (typeof origVnavTryDeact === 'function') {
+                    vnavProto.tryDeactivate = function () {
+                        const res = origVnavTryDeact.call(this);
+                        if (this.state !== vnavActiveState) {
+                            safeSetSimVar('L:XMLVAR_VNAVButtonValue', 'Bool', 0);
+                        }
+                        return res;
+                    };
+                }
+                if (typeof origVnavSetState === 'function') {
+                    vnavProto.setState = function (vnavState) {
+                        const res = origVnavSetState.call(this, vnavState);
+                        if (this.state !== vnavActiveState) {
+                            safeSetSimVar('L:XMLVAR_VNAVButtonValue', 'Bool', 0);
+                        }
+                        return res;
+                    };
+                }
+                // S9: Fix inverted activePathConstraint?.isPathEnd in non-PATH branch of trackDescent
+                if (typeof origTrackDescent === 'function' && typeof origActivateAltCap === 'function') {
+                    vnavProto.trackDescent = function (dt, verticalPlan, lateralPlan, todBodDetails, activeConstraintIndex, activePathConstraintIndex) {
+                        const isNonPath = !(this.pathMode && typeof this.pathMode.get === 'function'
+                            && sdk.VNavPathMode && this.pathMode.get() === sdk.VNavPathMode.PathActive);
+                        if (isNonPath) {
+                            const activePathConstraint = (verticalPlan && Array.isArray(verticalPlan.constraints) && activePathConstraintIndex >= 0)
+                                ? verticalPlan.constraints[activePathConstraintIndex]
+                                : undefined;
+                            this._wtNonPathTrackActive = true;
+                            this._wtNonPathConstraint = activePathConstraint;
+                        }
+                        try {
+                            return origTrackDescent.call(this, dt, verticalPlan, lateralPlan, todBodDetails, activeConstraintIndex, activePathConstraintIndex);
+                        } finally {
+                            this._wtNonPathTrackActive = false;
+                            this._wtNonPathConstraint = undefined;
+                        }
+                    };
+                    vnavProto.activateAltCap = function (altitude, flightPhase, pathRearmIndex) {
+                        if (this._wtNonPathTrackActive) {
+                            const c = this._wtNonPathConstraint;
+                            flightPhase = (c && !c.isPathEnd && sdk.VerticalFlightPhase)
+                                ? sdk.VerticalFlightPhase.Descent
+                                : undefined;
+                        }
+                        return origActivateAltCap.call(this, altitude, flightPhase, pathRearmIndex);
+                    };
+                }
+            }
+            if (garmin && garmin.GarminVNavManager2 && garmin.GarminVNavManager2.prototype
+                && !garmin.GarminVNavManager2.prototype.__wtg1000S4Patched) {
+                const vm2Proto = garmin.GarminVNavManager2.prototype;
+                vm2Proto.__wtg1000S4Patched = true;
+                const origVm2TryAct = vm2Proto.tryActivate;
+                const origVm2TryDeact = vm2Proto.tryDeactivate;
+                if (typeof origVm2TryAct === 'function') {
+                    vm2Proto.tryActivate = function () {
+                        const res = origVm2TryAct.call(this);
+                        const compState = this.vnavComputer ? this.vnavComputer.state : this.state;
+                        if (compState !== vnavActiveState) {
+                            safeSetSimVar('L:XMLVAR_VNAVButtonValue', 'Bool', 0);
+                        }
+                        return res;
+                    };
+                }
+                if (typeof origVm2TryDeact === 'function') {
+                    vm2Proto.tryDeactivate = function () {
+                        const res = origVm2TryDeact.call(this);
+                        safeSetSimVar('L:XMLVAR_VNAVButtonValue', 'Bool', 0);
+                        return res;
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S5: LNavDirector — deactivate on invalid guidance when Active; prevent tryActivate & disarm when Armed without GPS/guidance
+        try {
+            if (sdk.LNavDirector && sdk.LNavDirector.prototype && !sdk.LNavDirector.prototype.__wtg1000LnavDirPatched) {
+                const lnavDirProto = sdk.LNavDirector.prototype;
+                lnavDirProto.__wtg1000LnavDirPatched = true;
+                const origLnavDirUpdate = lnavDirProto.update;
+                const origLnavDirTryActivate = lnavDirProto.tryActivate;
+
+                if (typeof origLnavDirTryActivate === 'function') {
+                    lnavDirProto.tryActivate = function () {
+                        if (!this.canArm) {
+                            return;
+                        }
+                        const cdi = this.apValues && this.apValues.cdiSource ? this.apValues.cdiSource.get() : null;
+                        if (cdi && cdi.type !== sdk.NavSourceType.Gps) {
+                            return;
+                        }
+                        return origLnavDirTryActivate.call(this);
+                    };
+                }
+                if (typeof origLnavDirUpdate === 'function') {
+                    lnavDirProto.update = function () {
+                        origLnavDirUpdate.call(this);
+                        if (this.canArm) {
+                            this._wtHadValidGuidance = true;
+                        }
+                        if (this.obsModule && typeof this.obsModule.isActive === 'function' && this.obsModule.isActive()) {
+                            return;
+                        }
+                        const cdi = this.apValues && this.apValues.cdiSource ? this.apValues.cdiSource.get() : null;
+                        const inXfer = !!(this.apValues && this.apValues.navToNavTransferInProgress && this.apValues.navToNavTransferInProgress());
+                        if (this.state === sdk.DirectorState.Active) {
+                            if (cdi && cdi.type !== sdk.NavSourceType.Gps && !inXfer) {
+                                this.deactivate();
+                                return;
+                            }
+                            if (!this.canArm) {
+                                // Only skip if a synthetic uncalculated leg (without flightPath array) was manually activated before guidance ever ran
+                                let isUncalcSynthetic = false;
+                                if (!this._wtHadValidGuidance && this.flightPlanner && typeof this.flightPlanner.hasActiveFlightPlan === 'function' && this.flightPlanner.hasActiveFlightPlan()) {
+                                    const p = this.flightPlanner.getActiveFlightPlan();
+                                    const leg = p && typeof p.tryGetLeg === 'function' ? p.tryGetLeg(p.activeLateralLeg) : null;
+                                    isUncalcSynthetic = !!(leg && leg.calculated && !Array.isArray(leg.calculated.flightPath));
+                                }
+                                if (!isUncalcSynthetic) {
+                                    this.deactivate();
+                                }
+                            }
+                        } else if (this.state === sdk.DirectorState.Armed) {
+                            if (cdi && cdi.type !== sdk.NavSourceType.Gps && !inXfer) {
+                                this.deactivate();
+                                if (this.apValues && this.apValues.lateralArmed && this.apValues.lateralArmed.get() === sdk.APLateralModes.GPSS) {
+                                    this.apValues.lateralArmed.set(sdk.APLateralModes.NONE);
+                                }
+                            }
+                        }
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S6: TO/GA lateral/vertical disarm — clear previously armed lateralArmed, verticalArmed, and verticalApproachArmed (leaving ALTS intact)
+        try {
+            if (sdk.Autopilot && sdk.Autopilot.prototype && !sdk.Autopilot.prototype.__wtg1000S6TogaPatched) {
+                const apProto = sdk.Autopilot.prototype;
+                apProto.__wtg1000S6TogaPatched = true;
+                const origTogaPressed = apProto.togaPressed;
+                if (typeof origTogaPressed === 'function') {
+                    apProto.togaPressed = function () {
+                        const prevVert = this.apValues && this.apValues.verticalActive ? this.apValues.verticalActive.get() : null;
+                        const prevLat = this.apValues && this.apValues.lateralActive ? this.apValues.lateralActive.get() : null;
+                        const wasToGa = prevVert === sdk.APVerticalModes.TO || prevVert === sdk.APVerticalModes.GA
+                            || prevLat === sdk.APLateralModes.TO || prevLat === sdk.APLateralModes.GA;
+                        const res = origTogaPressed.call(this);
+                        if (!wasToGa) {
+                            const nowVert = this.apValues && this.apValues.verticalActive ? this.apValues.verticalActive.get() : null;
+                            const nowLat = this.apValues && this.apValues.lateralActive ? this.apValues.lateralActive.get() : null;
+                            const engagedToGa = nowVert === sdk.APVerticalModes.TO || nowVert === sdk.APVerticalModes.GA
+                                || nowLat === sdk.APLateralModes.TO || nowLat === sdk.APLateralModes.GA;
+                            if (engagedToGa) {
+                                // Clear armed lateral mode (e.g., LOC / GPSS / VOR / BC)
+                                const latArm = this.apValues && this.apValues.lateralArmed ? this.apValues.lateralArmed.get() : sdk.APLateralModes.NONE;
+                                if (latArm !== sdk.APLateralModes.NONE) {
+                                    const latArmDir = this.lateralModes && this.lateralModes.get(latArm);
+                                    if (latArmDir && latArmDir.state === sdk.DirectorState.Armed && typeof latArmDir.deactivate === 'function') {
+                                        latArmDir.deactivate();
+                                    }
+                                    if (typeof this.setLateralArmed === 'function') {
+                                        this.setLateralArmed(sdk.APLateralModes.NONE);
+                                    } else if (this.apValues && this.apValues.lateralArmed) {
+                                        this.apValues.lateralArmed.set(sdk.APLateralModes.NONE);
+                                    }
+                                }
+                                // Clear armed vertical mode (e.g., VPTH / PATH), leaving ALTS (verticalAltitudeArmed / altCapArmed) intact
+                                const vertArm = this.apValues && this.apValues.verticalArmed ? this.apValues.verticalArmed.get() : sdk.APVerticalModes.NONE;
+                                if (vertArm !== sdk.APVerticalModes.NONE && vertArm !== sdk.APVerticalModes.CAP) {
+                                    const vertArmDir = this.verticalModes && this.verticalModes.get(vertArm);
+                                    if (vertArmDir && vertArmDir.state === sdk.DirectorState.Armed && typeof vertArmDir.deactivate === 'function') {
+                                        vertArmDir.deactivate();
+                                    }
+                                    if (typeof this.setVerticalArmed === 'function') {
+                                        this.setVerticalArmed(sdk.APVerticalModes.NONE);
+                                    } else if (this.apValues && this.apValues.verticalArmed) {
+                                        this.apValues.verticalArmed.set(sdk.APVerticalModes.NONE);
+                                    }
+                                }
+                                // Clear armed vertical approach mode (GS / GP)
+                                if (this.verticalApproachArmed !== undefined && this.verticalApproachArmed !== sdk.APVerticalModes.NONE) {
+                                    const vApprDir = this.verticalModes && this.verticalModes.get(this.verticalApproachArmed);
+                                    if (vApprDir && vApprDir.state === sdk.DirectorState.Armed && typeof vApprDir.deactivate === 'function') {
+                                        vApprDir.deactivate();
+                                    }
+                                    this.verticalApproachArmed = sdk.APVerticalModes.NONE;
+                                    if (this.apValues && this.apValues.verticalApproachArmed && typeof this.apValues.verticalApproachArmed.set === 'function') {
+                                        this.apValues.verticalApproachArmed.set(sdk.APVerticalModes.NONE);
+                                    }
+                                }
+                            }
+                        }
+                        return res;
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S8: APVSDirector.prototype.activate — round initialized selectedVerticalSpeed to nearest 100 FPM
+        try {
+            if (sdk.APVSDirector && sdk.APVSDirector.prototype && !sdk.APVSDirector.prototype.__wtg1000S8VsPatched) {
+                const vsProto = sdk.APVSDirector.prototype;
+                vsProto.__wtg1000S8VsPatched = true;
+                const origVsActivate = vsProto.activate;
+                if (typeof origVsActivate === 'function') {
+                    vsProto.activate = function () {
+                        if (this.vsIncrement === undefined || this.vsIncrement === null || this.vsIncrement <= 1) {
+                            this.vsIncrement = 100;
+                        }
+                        return origVsActivate.call(this);
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S10d: APGSDirector — early return after deactivate() on !canRemainActive, guard trackGlideslope(), null default for navGsError
+        try {
+            if (sdk.APGSDirector && sdk.APGSDirector.prototype && !sdk.APGSDirector.prototype.__wtg1000GsSafeGuardPatched) {
+                const gsProto = sdk.APGSDirector.prototype;
+                gsProto.__wtg1000GsSafeGuardPatched = true;
+                const origGsOnCdiSafe = gsProto.onCdiSourceChanged;
+                const origGsUpdateSafe = gsProto.update;
+                const origGsTrackSafe = gsProto.trackGlideslope;
+
+                if (typeof origGsOnCdiSafe === 'function') {
+                    gsProto.onCdiSourceChanged = function (source) {
+                        origGsOnCdiSafe.call(this, source);
+                        if (source && source.type === sdk.NavSourceType.Nav && source.index >= 1 && source.index <= 4
+                            && this.navGsError && typeof this.navGsError.setConsumerWithDefault === 'function'
+                            && this.bus && typeof this.bus.getSubscriber === 'function') {
+                            // Use null default instead of 0 so uninitialized nav_gs_error never mimics dead-center glideslope
+                            this.navGsError.setConsumerWithDefault(this.bus.getSubscriber().on('nav_gs_error_' + source.index), null);
+                        }
+                    };
+                }
+                if (typeof origGsTrackSafe === 'function') {
+                    gsProto.trackGlideslope = function () {
+                        if (this.state !== sdk.DirectorState.Active) {
+                            return;
+                        }
+                        return origGsTrackSafe.call(this);
+                    };
+                }
+                if (typeof origGsUpdateSafe === 'function') {
+                    gsProto.update = function () {
+                        if (this.state === sdk.DirectorState.Active) {
+                            if (typeof this.updateNavData === 'function') {
+                                this.updateNavData();
+                            }
+                            if (typeof this.canRemainActive === 'function'
+                                && !this.canRemainActive(this.apValues, this.navData, this.activateNavData)) {
+                                this.deactivate();
+                                return;
+                            }
+                        }
+                        return origGsUpdateSafe.call(this);
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S10e: APPitchDirector.prototype.onKeyIntercepted — ignore AP_PITCH_REF_INC_UP/DN unless Active
+        try {
+            if (sdk.APPitchDirector && sdk.APPitchDirector.prototype && !sdk.APPitchDirector.prototype.__wtg1000S10PitchPatched) {
+                const pitchProto = sdk.APPitchDirector.prototype;
+                pitchProto.__wtg1000S10PitchPatched = true;
+                const origPitchKey = pitchProto.onKeyIntercepted;
+                if (typeof origPitchKey === 'function') {
+                    pitchProto.onKeyIntercepted = function (k) {
+                        if (this.state !== sdk.DirectorState.Active) {
+                            return;
+                        }
+                        return origPitchKey.call(this, k);
+                    };
+                }
+            }
+            // Also protect any pre-constructed pitchDirector whose key_intercept handler was already bound
+            if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+                const mfdEl = document.querySelector('wtg1000-mfd');
+                const pitchDir = mfdEl && mfdEl.autopilot && mfdEl.autopilot.directors && mfdEl.autopilot.directors.pitchDirector;
+                if (pitchDir && typeof pitchDir.setPitch === 'function' && !pitchDir.__wtg1000SetPitchGuarded) {
+                    pitchDir.__wtg1000SetPitchGuarded = true;
+                    const origSetPitch = pitchDir.setPitch;
+                    pitchDir.setPitch = function (pitch) {
+                        if (this.state !== sdk.DirectorState.Active) {
+                            return;
+                        }
+                        return origSetPitch.call(this, pitch);
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S10a & S10c (C10/C12): PFD Fma — 0° -> 360° bearing, empty string instead of 'ALT' during PATH w/ NONE, refresh onVNavUpdate
+        try {
+            if (pfdMod && pfdMod.Fma && pfdMod.Fma.prototype && !pfdMod.Fma.prototype.__wtg1000S10FmaPatched) {
+                const fmaProto = pfdMod.Fma.prototype;
+                fmaProto.__wtg1000S10FmaPatched = true;
+
+                const patchFmaBearing = function (inst) {
+                    if (!inst || inst._wtBearingPatched || !inst.bearingSubject) {
+                        return;
+                    }
+                    inst._wtBearingPatched = true;
+                    if (typeof inst.bearingSubject.computeFn === 'function') {
+                        inst.bearingSubject.computeFn = function (v) {
+                            if (inst.planActive && typeof v === 'number' && isFinite(v) && v >= 0) {
+                                const rounded = Math.round(v) % 360;
+                                const display = rounded === 0 ? 360 : rounded;
+                                return String(display).padStart(3, '0');
+                            }
+                            return '_ _ _';
+                        };
+                        if (typeof inst.bearingSubject.getRaw === 'function') {
+                            inst.bearingSubject.value = inst.bearingSubject.computeFn(inst.bearingSubject.getRaw());
+                            if (typeof inst.bearingSubject.notify === 'function') {
+                                inst.bearingSubject.notify();
+                            }
+                        }
+                    }
+                };
+
+                const origFmaRender = fmaProto.render;
+                if (typeof origFmaRender === 'function') {
+                    fmaProto.render = function () {
+                        patchFmaBearing(this);
+                        return origFmaRender.call(this);
+                    };
+                }
+                const origFmaAfterRender = fmaProto.onAfterRender;
+                if (typeof origFmaAfterRender === 'function') {
+                    fmaProto.onAfterRender = function () {
+                        patchFmaBearing(this);
+                        return origFmaAfterRender.call(this);
+                    };
+                }
+                const origGetVertArmedStr = fmaProto.getVerticalArmedString;
+                if (typeof origGetVertArmedStr === 'function') {
+                    fmaProto.getVerticalArmedString = function (v) {
+                        if (this.autopilotModes
+                            && (this.autopilotModes.altitideCaptureArmed || this.autopilotModes.verticalActive === sdk.APVerticalModes.PATH)) {
+                            const alt = this.autopilotModes.verticalAltitudeArmed;
+                            if (alt === sdk.APAltitudeModes.ALTS) {
+                                return 'ALTS';
+                            }
+                            if (alt === sdk.APAltitudeModes.ALTV) {
+                                return 'ALTV';
+                            }
+                            if (alt === sdk.APAltitudeModes.NONE) {
+                                return '';
+                            }
+                        }
+                        return origGetVertArmedStr.call(this, v);
+                    };
+                }
+                const origOnVNavUpdate = fmaProto.onVNavUpdate;
+                if (typeof origOnVNavUpdate === 'function') {
+                    fmaProto.onVNavUpdate = function (mode, type, approachMode) {
+                        const res = origOnVNavUpdate.call(this, mode, type, approachMode);
+                        if (this.flightDirectorOn && this.verticalArmedSubject && typeof this.verticalArmedSubject.set === 'function'
+                            && this.autopilotModes) {
+                            this.verticalArmedSubject.set(this.getVerticalArmedString(this.autopilotModes.verticalArmed));
+                        }
+                        return res;
+                    };
+                }
+            }
+        } catch (e) {}
+
+        // S10b (C12): PFD Altimeter — preserve minus sign on Selected Altitude for -1..-99 ft (-050 instead of 050)
+        try {
+            if (pfdMod && pfdMod.Altimeter && pfdMod.Altimeter.prototype && !pfdMod.Altimeter.prototype.__wtg1000S10AltMinusPatched) {
+                const altimeterProto = pfdMod.Altimeter.prototype;
+                const origUpdateSelAlt = altimeterProto.updateSelectedAltitude;
+                if (typeof origUpdateSelAlt === 'function') {
+                    altimeterProto.__wtg1000S10AltMinusPatched = true;
+                    altimeterProto.updateSelectedAltitude = function () {
+                        const res = origUpdateSelAlt.call(this);
+                        if (this.isSelectedAltitudeSet && this.controller
+                            && typeof this.controller.selectedAltitude === 'number'
+                            && this.controller.selectedAltitude < 0 && this.controller.selectedAltitude > -100
+                            && this.selectedAltitudeHundredsSubject
+                            && typeof this.selectedAltitudeHundredsSubject.set === 'function') {
+                            this.selectedAltitudeHundredsSubject.set('-0');
+                        }
+                        return res;
+                    };
+                }
+            }
+        } catch (e) {}
     }
 
     // =========================================================================
@@ -8699,6 +11515,7 @@
         brg2SourceType: -1,
         brg2SourceIndex: 1,
         rawIasKts: 0,
+        rawTasKts: 0,
         rawIndAltFt: 0,
         rawPressAltFt: 0,
         pitotLocked: false,
@@ -8718,6 +11535,15 @@
             gea1: 'On',
             xpdr: 'On'
         },
+        hasEverAppliedFailure: false,
+        lastTelemetrySimVars: {},
+        pollTickCount: 0,
+        cachedSlowVars: null,
+        wasGmu1Fail: false,
+        gmu1RecoveryGuardUntilMs: 0,
+        realMfdPowerOn: null,
+        everSawAvionicsBus2On: false,
+        pfdRevSyncTimer: null,
         wasGpsLoi: false,
         gpsIntegOkUntilMs: 0,
         activeAlertKeys: {},
@@ -8730,9 +11556,12 @@
         mfdReversionaryActive: false,
         mfdRevLoading: false,
         mfdRevMounted: false,
+        mfdRevPendingUntilMenuInit: false,
+        mfdRevRetryAfterMs: 0,
         mfdRevCallbacks: [],
         mfdRevPfdMod: null,
         mfdRevViewService: null,
+        mfdRevHorizonRef: null,
         mfdRevMapInsetRef: null,
         mfdRevHsiRef: null,
         mfdRevBipRef: null,
@@ -8806,7 +11635,9 @@
                         }
                     }
                 }
-                const ud = plan && plan.getUserData ? plan.getUserData('approach_details') : null;
+                const ud = (fms && fms.approachDetails)
+                    ? (typeof fms.approachDetails.get === 'function' ? fms.approachDetails.get() : fms.approachDetails)
+                    : null;
                 if (ud && isApproachActive) {
                     const rt = Number(ud.referenceType || ud.type || 0);
                     const garmin = window.garminsdk || {};
@@ -8841,7 +11672,8 @@
         let extGia1Fail = false;
         let extGia2Fail = false;
 
-        if (overrides && typeof overrides === 'object') {
+        const isPollTick = Boolean(overrides && typeof overrides === 'object' && overrides._isPollTick === true);
+        if (overrides && typeof overrides === 'object' && !isPollTick) {
             rawLruMask = Math.max(0, Math.floor(Number(overrides.lruMask) || 0));
             rawExtraMask = Math.max(0, Math.floor(Number(overrides.extraMask) || 0));
             if (overrides.hwDisplayBackup !== undefined) {
@@ -8867,17 +11699,39 @@
             extGia2Fail = (failureRuntime.extGia2State === 'Off' || failureRuntime.extGia2State === 'Failed');
             try {
                 if (typeof SimVar !== 'undefined') {
-                    rawLruMask = Math.max(0, Math.floor(Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_LRU_MASK', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_LRU_MASK', 'Number') || 0)));
+                    const refreshSlow = !isPollTick || !failureRuntime.cachedSlowVars || ((failureRuntime.pollTickCount % 5) === 0);
+                    if (isPollTick) {
+                        failureRuntime.pollTickCount++;
+                    }
+                    const priLru = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_LRU_MASK', 'Number') || 0);
                     rawExtraMask = Math.max(0, Math.floor(Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_EXTRA_MASK', 'Number') || 0)));
-                    legGps1 = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_GPS1', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_GPS1', 'Number') || 0);
-                    legGps2 = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_GPS2', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_GPS2', 'Number') || 0);
-                    legWaas = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_WAAS', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_WAAS', 'Number') || 0);
-                    legRaim = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_RAIM', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_RAIM', 'Number') || 0);
-                    hwBackup = Number(SimVar.GetSimVarValue('L:AS1000_MID_Display_Backup_Active', 'Number') || SimVar.GetSimVarValue('L:AS1000_MIDCom_Display_Backup_Active', 'Number') || 0);
-                    // 3rd-party aircraft GPS circuit breakers (e.g. COWS DA40/DA42 L:CB_GP1 / L:CB_GP2) and MSFS native GPS failure
-                    extCbGp1 = Number(SimVar.GetSimVarValue('L:CB_GP1', 'Number') || 0);
-                    extCbGp2 = Number(SimVar.GetSimVarValue('L:CB_GP2', 'Number') || 0);
-                    simPartialGps = Number(SimVar.GetSimVarValue('PARTIAL PANEL GPS', 'Enum') || 0);
+                    const priHwBackup = Number(SimVar.GetSimVarValue('L:AS1000_MID_Display_Backup_Active', 'Number') || 0);
+
+                    if (refreshSlow) {
+                        const slow = {
+                            legLru: priLru ? 0 : Number(SimVar.GetSimVarValue('L:CT182T_FAIL_LRU_MASK', 'Number') || 0),
+                            legGps1: Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_GPS1', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_GPS1', 'Number') || 0),
+                            legGps2: Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_GPS2', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_GPS2', 'Number') || 0),
+                            legWaas: Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_WAAS', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_WAAS', 'Number') || 0),
+                            legRaim: Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_RAIM', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_RAIM', 'Number') || 0),
+                            altHwBackup: priHwBackup ? 0 : Number(SimVar.GetSimVarValue('L:AS1000_MIDCom_Display_Backup_Active', 'Number') || 0),
+                            // 3rd-party aircraft GPS circuit breakers (e.g. COWS DA40/DA42 L:CB_GP1 / L:CB_GP2) and MSFS native GPS failure
+                            extCbGp1: Number(SimVar.GetSimVarValue('L:CB_GP1', 'Number') || 0),
+                            extCbGp2: Number(SimVar.GetSimVarValue('L:CB_GP2', 'Number') || 0),
+                            simPartialGps: Number(SimVar.GetSimVarValue('PARTIAL PANEL GPS', 'Enum') || 0)
+                        };
+                        failureRuntime.cachedSlowVars = slow;
+                    }
+                    const sv = failureRuntime.cachedSlowVars;
+                    rawLruMask = Math.max(0, Math.floor(priLru || sv.legLru || 0));
+                    legGps1 = sv.legGps1;
+                    legGps2 = sv.legGps2;
+                    legWaas = sv.legWaas;
+                    legRaim = sv.legRaim;
+                    hwBackup = priHwBackup || sv.altHwBackup || 0;
+                    extCbGp1 = sv.extCbGp1;
+                    extCbGp2 = sv.extCbGp2;
+                    simPartialGps = sv.simPartialGps;
                 }
             } catch (e) {}
         }
@@ -9001,6 +11855,10 @@
         const mfdBlanked = gdu2Fail;
         const pfdReversionary = !pfdBlanked && displayBackup;
         const mfdReversionary = !mfdBlanked && displayBackup;
+        const hasLegacyModFail = Boolean(legGps1 > 0 || legGps2 > 0 || legWaas > 0 || legRaim > 0);
+        const reversionaryActive = Boolean(pfdReversionary || mfdReversionary || displayBackup);
+        const hasModLruOrExtraFail = Boolean(rawLruMask !== 0 || (rawExtraMask & ~FAIL_EXTRA_BIT.DISPLAY_BACKUP) !== 0 || hasLegacyModFail);
+        const hasModFailureOrOverride = Boolean(hasModLruOrExtraFail || reversionaryActive);
 
         // Compute effective 21-bit LRU status mask for Aux - System Status & Telemetry
         let effectiveLruMask = rawLruMask;
@@ -9079,6 +11937,10 @@
             mfdBlanked: mfdBlanked,
             pfdReversionary: pfdReversionary,
             mfdReversionary: mfdReversionary,
+            reversionaryActive: reversionaryActive,
+            hasLegacyModFail: hasLegacyModFail,
+            hasModLruOrExtraFail: hasModLruOrExtraFail,
+            hasModFailureOrOverride: hasModFailureOrOverride,
             cdiIsGps: cdiIsGps,
             cdiNavIndex: cdiNavIndex,
             isApproachActive: aprCtx.isApproachActive
@@ -9128,7 +11990,7 @@
             push('gs2', 'G/S2 FAIL', 'G/S2 is inoperative.');
         }
         if (eff.gdc1Fail) {
-            push('gdc1', 'GDC1 MANIFEST', 'GDC1 software mismatch, communication halted.');
+            push('gdc1', 'GDC1 FAIL', 'GDC1 air data computer is inoperative.');
         }
         if (eff.iasInvalid && !eff.grs1Fail) {
             push('ahrs-tas', 'AHRS1 TAS', 'AHRS1 not receiving airspeed.');
@@ -9140,7 +12002,7 @@
             push('oat', 'GDC1 OAT', 'Outside air temperature probe fault.');
         }
         if (eff.grs1Fail) {
-            push('grs1', 'GRS1 MANIFEST', 'GRS1 software mismatch, communication halted.');
+            push('grs1', 'GRS1 FAIL', 'GRS1 AHRS unit is inoperative.');
         } else if (eff.ahrsNoAiding) {
             push('ahrs-fault', 'AHRS1 FAULT', 'AHRS1 not receiving airspeed or GPS information.');
         }
@@ -9148,7 +12010,7 @@
             push('hdg-fault', 'HDG FAULT', 'AHRS1 magnetometer fault has occurred.');
         }
         if (eff.gea1Fail) {
-            push('gea1', 'GEA1 MANIFEST', 'GEA1 software mismatch, communication halted.');
+            push('gea1', 'GEA1 FAIL', 'GEA1 engine/airframe unit is inoperative.');
         }
         if (eff.gma1Fail) {
             push('gma1', 'GMA1 FAIL', 'GMA1 is inoperative. Fail-safe audio on COM1.');
@@ -9224,7 +12086,10 @@
                 try {
                     if (this.dataIntegrityModule && failureRuntime.dataIntegrityModules.indexOf(this.dataIntegrityModule) < 0) {
                         failureRuntime.dataIntegrityModules.push(this.dataIntegrityModule);
-                        syncMapDataIntegrityModules(computeEffectiveAvionicsFailureState());
+                        const initEff = computeEffectiveAvionicsFailureState();
+                        if (initEff.hasModLruOrExtraFail || failureRuntime.hasEverAppliedFailure) {
+                            syncMapDataIntegrityModules(initEff);
+                        }
                     }
                 } catch (e) {}
                 return r;
@@ -9294,8 +12159,11 @@
             '}' +
             '#wt-afcs-fail-badge {' +
             '  position:absolute; left:2px; top:1px; right:2px; height:22px; z-index:195;' +
-            '  background:#000; border:1px solid #ff2222; color:#ff2222; font-size:16px; font-weight:bold;' +
+            '  background:#d40000; border:1px solid #ff4444; color:#ffffff; font-size:16px; font-weight:bold;' +
             '  display:flex; align-items:center; justify-content:center; letter-spacing:0.5px; pointer-events:none;' +
+            '}' +
+            '#wt-afcs-fail-badge.wt-afcs-caution {' +
+            '  background:#ffbf00; border:1px solid #ffd84d; color:#000000;' +
             '}' +
             '#wt-hsi-dr-badge {' +
             '  position:absolute; left:132px; top:198px; z-index:185; padding:1px 5px;' +
@@ -9321,7 +12189,7 @@
             '  background:#ff1e1e; color:#fff; font-size:11px; font-weight:bold; border-radius:2px; pointer-events:none;' +
             '}' +
             '#wt-eis-fail-overlay {' +
-            '  position:absolute; left:0; top:0; width:100%; height:100%; z-index:210; pointer-events:none;' +
+            '  position:absolute; left:0; top:0; width:100%; height:calc(100% - 56px); z-index:210; pointer-events:none;' +
             '  background:rgba(8,10,14,0.92); padding:6px 4px; box-sizing:border-box; display:flex; flex-direction:column; gap:6px;' +
             '}' +
             '.wt-eis-fail-cell {' +
@@ -9335,12 +12203,16 @@
             '  display:flex; align-items:center; justify-content:center; color:rgba(255,255,255,0.08); font-size:13px; pointer-events:all;' +
             '}' +
             'body.wt-dr-amber-mode .FixDistValue, body.wt-dr-amber-mode .FixBrgValue,' +
-            'body.wt-dr-amber-mode .nav-data-bar-field-model-value, body.wt-dr-amber-mode #HSI .dtk-box span.size20,' +
+            'body.wt-dr-amber-mode .nav-data-bar-field-model-value,' +
+            'body.wt-dr-amber-mode .nav-data-field-gps, body.wt-dr-amber-mode .nav-data-field-value,' +
+            'body.wt-dr-amber-mode #HSI .dtk-box span.size20,' +
             'body.wt-dr-amber-mode .wind-overlay div, body.wt-dr-amber-mode .wind-overlay span {' +
             '  color:#ffbf00 !important;' +
             '}' +
-            'body.wt-cdi-needle-hidden .hsi-rose-needle-deviation, body.wt-cdi-needle-hidden .hsi-map-deviation,' +
-            'body.wt-cdi-needle-hidden .xtk-deviation, body.wt-cdi-needle-hidden #HSI [class*="deviation"] {' +
+            'body.wt-cdi-needle-hidden .hsi-rose-needle-group, body.wt-cdi-needle-hidden #HSI .hsi-rose-needle-group,' +
+            'body.wt-cdi-needle-hidden .hsi-rose-needle-dev, body.wt-cdi-needle-hidden .hsi-rose-needle-deviation,' +
+            'body.wt-cdi-needle-hidden .hsi-map-deviation, body.wt-cdi-needle-hidden .xtk-deviation,' +
+            'body.wt-cdi-needle-hidden #HSI [class*="deviation"] {' +
             '  visibility:hidden !important;' +
             '}';
         document.head.appendChild(st);
@@ -9362,8 +12234,13 @@
             el.id = id;
             el.className = className;
             parent.appendChild(el);
-        } else if (el.parentNode !== parent) {
-            parent.appendChild(el);
+        } else {
+            if (el.className !== className) {
+                el.className = className;
+            }
+            if (el.parentNode !== parent) {
+                parent.appendChild(el);
+            }
         }
         if (el.innerHTML !== htmlText) {
             el.innerHTML = htmlText;
@@ -9547,6 +12424,108 @@
         return code;
     }
 
+    function setFailureTelemetrySimVar(name, unit, value) {
+        if (failureRuntime.lastTelemetrySimVars[name] === value) {
+            return;
+        }
+        failureRuntime.lastTelemetrySimVars[name] = value;
+        safeSetSimVar(name, unit, value);
+    }
+
+    function shouldAllowMfdRevHardwareControl() {
+        if (!failureRuntime.mfdReversionaryActive) {
+            return false;
+        }
+        // Only let MFD's reversionary NavProcessor / Altimeter / XPDR execute hardware K-events (CRS/BARO/STD/CDI)
+        // when PFD (GDU1) is actually failed/blanked. During manual DISPLAY BACKUP with a live PFD, PFD handles them once.
+        try {
+            const curEff = computeEffectiveAvionicsFailureState();
+            return Boolean(curEff.gdu1Fail);
+        } catch (e) {}
+        return false;
+    }
+
+    function createMfdRevControlBus(baseBus) {
+        const gatedControlTopics = {
+            'hEvent': true,
+            'std_baro_switch': true,
+            'cdi_src_switch': true,
+            'brg_src_switch': true,
+            'dme_toggle': true,
+            'xpdr_send_ident_1': true,
+            'xpdr_code_set': true,
+            'xpdr_state_set': true
+        };
+        const proxyBus = {
+            on: function (topic, handler, paused) {
+                if (gatedControlTopics[topic]) {
+                    const wrapped = function (data) {
+                        if (!shouldAllowMfdRevHardwareControl()) {
+                            return;
+                        }
+                        return handler(data);
+                    };
+                    return baseBus.on(topic, wrapped, paused);
+                }
+                return baseBus.on(topic, handler, paused);
+            },
+            off: function (topic, handler) {
+                return baseBus.off(topic, handler);
+            },
+            pub: function (topic, data, sync, cached) {
+                if (failureRuntime.mfdRevMounted && !failureRuntime.mfdReversionaryActive) {
+                    return;
+                }
+                const effectiveSync = sync && shouldAllowMfdRevHardwareControl();
+                return baseBus.pub(topic, data, effectiveSync, cached);
+            },
+            getSubscriber: function () {
+                return new sdk.EventSubscriber(proxyBus);
+            },
+            getPublisher: function () {
+                return {
+                    pub: function (topic, data, sync, cached) {
+                        return proxyBus.pub(topic, data, sync, cached);
+                    }
+                };
+            }
+        };
+        return proxyBus;
+    }
+
+    function setMfdRevHorizonAwake(awake) {
+        try {
+            const phd = failureRuntime.mfdRevHorizonRef && failureRuntime.mfdRevHorizonRef.instance;
+            if (!phd) return;
+            const fn = awake ? 'wake' : 'sleep';
+            const sv = phd.synVisRef && phd.synVisRef.instance;
+            const hr = sv && sv.horizonRef && sv.horizonRef.instance;
+            if (hr && typeof hr[fn] === 'function') {
+                hr[fn]();
+            } else if (hr && hr.bingRef && hr.bingRef.instance && typeof hr.bingRef.instance[fn] === 'function') {
+                hr.bingRef.instance[fn]();
+            } else if (sv && typeof sv[fn] === 'function') {
+                sv[fn]();
+            } else if (typeof phd[fn] === 'function') {
+                phd[fn]();
+            }
+        } catch (e) {}
+    }
+
+    function isMfdMenuSystemReady() {
+        const menuSys = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
+        if (!menuSys) return false;
+        try {
+            if (typeof menuSys.getMenu === 'function' && menuSys.getMenu('navmap-root')) {
+                return true;
+            }
+            if (menuSys.registeredMenus && menuSys.registeredMenus['navmap-root']) {
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
     function mountMfdReversionaryComponentsWithSources(pfdCssText, pfdJsText) {
         if (failureRuntime.mfdRevMounted) return true;
         if (typeof document === 'undefined' || !document.body || !document.head) return false;
@@ -9555,294 +12534,373 @@
         if (!mfd || !mfd.bus || !mfd.planner || !mfd.fms || !mfd.airframeOptions || !sdk || !garmin) {
             return false;
         }
-        // 1. Inject scoped PFD.css
-        if (!document.getElementById('wt-mfd-pfd-scoped-css')) {
-            const st = document.createElement('style');
-            st.id = 'wt-mfd-pfd-scoped-css';
-            st.textContent = scopePfdCssForMfdReversionary(pfdCssText);
-            document.head.appendChild(st);
-        }
-        // 2. Evaluate patched PFD.js in isolated closure (no global registerInstrument or window.g1000nxipfd side-effects)
-        const patchedJs = patchPfdJsForMfdReversionary(pfdJsText);
-        const evalFn = new Function('msfssdk', 'garminsdk', 'registerInstrument', patchedJs + '\nreturn g1000nxipfd;');
-        const pfdMod = evalFn(sdk, garmin, function () {});
-        if (!pfdMod || !pfdMod.PrimaryHorizonDisplay || !pfdMod.HSI) {
-            return false;
-        }
-        failureRuntime.mfdRevPfdMod = pfdMod;
-        patchMapDataIntegrityForMod(pfdMod);
-        // 3. Create PFD DOM containers inside MFD's #Electricity & #InstrumentsContainer
-        const elecEl = document.getElementById('Electricity');
-        const instrEl = document.getElementById('InstrumentsContainer');
-        const navComEl = document.getElementById('NavComBox');
-        if (!elecEl || !instrEl || !navComEl) {
-            return false;
-        }
-
-        let horizonEl = document.getElementById('HorizonContainer');
-        if (!horizonEl) {
-            horizonEl = document.createElement('div');
-            horizonEl.id = 'HorizonContainer';
-            elecEl.insertBefore(horizonEl, instrEl);
-        }
-
-        let revInstrEl = document.getElementById('wt-mfd-rev-instruments');
-        if (!revInstrEl) {
-            revInstrEl = document.createElement('div');
-            revInstrEl.id = 'wt-mfd-rev-instruments';
-            const softKeysEl = document.getElementById('SoftKeys');
-            if (softKeysEl && softKeysEl.parentNode === instrEl) {
-                instrEl.insertBefore(revInstrEl, softKeysEl);
-            } else {
-                instrEl.appendChild(revInstrEl);
+        const createdDomEls = [];
+        const cleanupPartialMount = function () {
+            for (let c = createdDomEls.length - 1; c >= 0; c--) {
+                try {
+                    const node = createdDomEls[c];
+                    if (node && node.parentNode) node.parentNode.removeChild(node);
+                } catch (e) {}
             }
-        }
-
-        let casEl = document.getElementById('cas');
-        if (!casEl) {
-            casEl = document.createElement('div');
-            casEl.id = 'cas';
-            instrEl.appendChild(casEl);
-        }
-        let warnEl = document.getElementById('warnings');
-        if (!warnEl) {
-            warnEl = document.createElement('div');
-            warnEl.id = 'warnings';
-            instrEl.appendChild(warnEl);
-        }
-        // 4. Construct PFD-specific backplane instruments & controllers on MFD's bus
-        // Note: NavIndicatorController must defer initial cached bus notifications until HSI/VDI/FMA refs are rendered!
-        const bus = mfd.bus;
-        const navProc = new sdk.NavProcessor(bus, new pfdMod.NPConfig(bus, mfd.planner));
-        const xpdrInst = new sdk.XPDRInstrument(bus);
-        const ctrlSurfPub = sdk.ControlSurfacesPublisher ? new sdk.ControlSurfacesPublisher(bus, 3) : null;
-        const casXmlLogicHost = new sdk.CompositeLogicXMLHost();
-        const alertsSubj = new pfdMod.AlertsSubject(bus);
-        if (pfdMod.CasAlertsBridge) {
-            try { new pfdMod.CasAlertsBridge(bus); } catch (e) {}
-        }
-        const deferredNavSubs = [];
-        const deferredNavBus = {
-            on: function (topic, handler, paused) {
-                const sub = bus.on(topic, handler, true);
-                if (!paused) {
-                    deferredNavSubs.push(sub);
-                }
-                return sub;
-            },
-            off: function (topic, handler) {
-                return bus.off(topic, handler);
-            },
-            pub: function (topic, data, sync, cached) {
-                return bus.pub(topic, data, sync, cached);
-            },
-            getSubscriber: function () {
-                return new sdk.EventSubscriber(deferredNavBus);
-            },
-            getPublisher: function () {
-                return bus.getPublisher();
-            }
+            failureRuntime.mfdRevMounted = false;
+            failureRuntime.mfdRevPfdMod = null;
+            failureRuntime.mfdRevViewService = null;
+            failureRuntime.mfdRevHorizonRef = null;
+            failureRuntime.mfdRevHsiRef = null;
+            failureRuntime.mfdRevMapInsetRef = null;
+            failureRuntime.mfdRevBipRef = null;
+            failureRuntime.mfdRevRootMenu = null;
         };
-        const navIndCtrl = new garmin.NavIndicatorController(deferredNavBus, mfd.fms);
-        navIndCtrl.bus = bus;
-        const iasDataProvider = new pfdMod.G1000AirspeedIndicatorDataProvider(bus, mfd.airframeOptions.airspeedIndicatorConfig);
-        const vSpeedMgr = new pfdMod.VSpeedUserSettingManager(bus, mfd.airframeOptions.vSpeedGroups);
 
-        // 5. Render 100% genuine Working Title PFD components (Figure 1-5 Reversionary Mode layout)
-        const FS = sdk.FSComponent;
-        const hsiRef = FS.createRef();
-        const mapInsetRef = FS.createRef();
-        const bipRef = FS.createRef();
-        failureRuntime.mfdRevHsiRef = hsiRef;
-        failureRuntime.mfdRevMapInsetRef = mapInsetRef;
-        failureRuntime.mfdRevBipRef = bipRef;
-
-        FS.render(FS.buildComponent(pfdMod.PrimaryHorizonDisplay, {
-            bus: bus,
-            fms: mfd.fms,
-            flightPlanner: mfd.planner,
-            hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter
-        }), horizonEl);
-        FS.render(FS.buildComponent(pfdMod.HSI, {
-            ref: hsiRef,
-            bus: bus,
-            flightPlanner: mfd.planner,
-            navIndicatorController: navIndCtrl,
-            tas: mfd.tas,
-            unitsSettingManager: garmin.UnitsUserSettings.getManager(bus)
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.FlightDirector, { bus: bus }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.G1000AirspeedIndicator, {
-            dataProvider: iasDataProvider,
-            config: mfd.airframeOptions.airspeedIndicatorConfig,
-            vSpeedSettingManager: vSpeedMgr,
-            declutter: sdk.Subject.create(false)
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.VerticalSpeedIndicator, {
-            bus: bus,
-            navIndicatorController: navIndCtrl
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.Altimeter, {
-            bus: bus,
-            g1000Publisher: mfd.g1000ControlPublisher,
-            hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.MarkerBeacon, { bus: bus }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.DMEWindow, { bus: bus, navIndicatorController: navIndCtrl }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.VerticalDeviation, { bus: bus, navIndicatorController: navIndCtrl }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.Fma, {
-            bus: bus,
-            planner: mfd.planner,
-            navController: navIndCtrl
-        }), navComEl);
-        FS.render(FS.buildComponent(pfdMod.BottomInfoPanel, {
-            ref: bipRef,
-            bus: bus,
-            controlPublisher: mfd.controlPublisher,
-            unitsSettingManager: garmin.UnitsUserSettings.getManager(bus)
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.WindOverlay, { bus: bus }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.MapInset, {
-            ref: mapInsetRef,
-            bus: bus,
-            flightPlanner: mfd.planner,
-            tas: mfd.tas
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.CAS, {
-            bus: bus,
-            logicHandler: casXmlLogicHost,
-            annunciations: mfd.airframeOptions.annunciationConfig,
-            cautionSoundId: 'tone_caution',
-            warningSoundId: 'tone_warning'
-        }), casEl);
-        FS.render(FS.buildComponent(pfdMod.WarningDisplay, {
-            bus: bus,
-            logicHandler: casXmlLogicHost,
-            warnings: mfd.airframeOptions.warningConfig
-        }), warnEl);
-
-        // 5b. Now that HSI, VDI, DMEWindow, VSI, and FMA refs are mounted, resume NavIndicatorController subscriptions & init backplane instruments
-        for (let i = 0; i < deferredNavSubs.length; i++) {
-            try { deferredNavSubs[i].resume(true); } catch (e) {}
-        }
-        navProc.init();
         try {
-            if (typeof SimVar !== 'undefined') {
-                const gpsDrives = Number(SimVar.GetSimVarValue('GPS DRIVES NAV1', 'Bool') || 0) > 0;
-                const navSel = Number(SimVar.GetSimVarValue('AUTOPILOT NAV SELECTED', 'Number') || 1);
-                if (!gpsDrives && navSel === 2 && typeof navProc.switchCdiSrc === 'function') {
-                    navProc.switchCdiSrc(1);
+            // 1. Inject scoped PFD.css
+            if (!document.getElementById('wt-mfd-pfd-scoped-css')) {
+                const st = document.createElement('style');
+                st.id = 'wt-mfd-pfd-scoped-css';
+                st.textContent = scopePfdCssForMfdReversionary(pfdCssText);
+                document.head.appendChild(st);
+                createdDomEls.push(st);
+            }
+            // 2. Evaluate patched PFD.js in isolated closure (no global registerInstrument or window.g1000nxipfd side-effects)
+            const patchedJs = patchPfdJsForMfdReversionary(pfdJsText);
+            const evalFn = new Function(
+                'msfssdk', 'garminsdk', 'registerInstrument',
+                patchedJs + '\nreturn (typeof g1000nxipfd !== "undefined" ? g1000nxipfd : null);'
+            );
+            const pfdMod = evalFn(sdk, garmin, function () {});
+            if (!pfdMod || !pfdMod.PrimaryHorizonDisplay || !pfdMod.HSI) {
+                cleanupPartialMount();
+                return false;
+            }
+            failureRuntime.mfdRevPfdMod = pfdMod;
+            patchMapDataIntegrityForMod(pfdMod);
+            // 3. Create PFD DOM containers inside MFD's #Electricity & #InstrumentsContainer
+            const elecEl = document.getElementById('Electricity');
+            const instrEl = document.getElementById('InstrumentsContainer');
+            const navComEl = document.getElementById('NavComBox');
+            if (!elecEl || !instrEl || !navComEl) {
+                cleanupPartialMount();
+                return false;
+            }
+
+            let horizonEl = document.getElementById('HorizonContainer');
+            if (!horizonEl) {
+                horizonEl = document.createElement('div');
+                horizonEl.id = 'HorizonContainer';
+                elecEl.insertBefore(horizonEl, instrEl);
+                createdDomEls.push(horizonEl);
+            }
+
+            let revInstrEl = document.getElementById('wt-mfd-rev-instruments');
+            if (!revInstrEl) {
+                revInstrEl = document.createElement('div');
+                revInstrEl.id = 'wt-mfd-rev-instruments';
+                const softKeysEl = document.getElementById('SoftKeys');
+                if (softKeysEl && softKeysEl.parentNode === instrEl) {
+                    instrEl.insertBefore(revInstrEl, softKeysEl);
+                } else {
+                    instrEl.appendChild(revInstrEl);
                 }
+                createdDomEls.push(revInstrEl);
             }
-        } catch (e) {}
-        xpdrInst.init();
-        if (ctrlSurfPub) {
-            if (typeof ctrlSurfPub.init === 'function') ctrlSurfPub.init();
-            if (typeof ctrlSurfPub.startPublish === 'function') ctrlSurfPub.startPublish();
-        }
-        iasDataProvider.init();
 
-        // Drive NavProcessor, XPDRInstrument, ControlSurfacesPublisher, and CAS XML logic on MFD's update loop
-        bus.getSubscriber().on('simTimeHiFreq').handle(function () {
-            try { navProc.onUpdate(); } catch (e) {}
-            try { xpdrInst.onUpdate(); } catch (e) {}
-            try { if (ctrlSurfPub) ctrlSurfPub.onUpdate(); } catch (e) {}
-            try { if (failureRuntime.mfdReversionaryActive) casXmlLogicHost.update(mfd.deltaTime || 33); } catch (e) {}
-        });
+            let casEl = document.getElementById('cas');
+            if (!casEl) {
+                casEl = document.createElement('div');
+                casEl.id = 'cas';
+                instrEl.appendChild(casEl);
+                createdDomEls.push(casEl);
+            }
+            let warnEl = document.getElementById('warnings');
+            if (!warnEl) {
+                warnEl = document.createElement('div');
+                warnEl.id = 'warnings';
+                instrEl.appendChild(warnEl);
+                createdDomEls.push(warnEl);
+            }
 
-        // Ensure DA/MDA altitude units match user settings
-        try {
-            garmin.UnitsUserSettings.getManager(bus).altitudeUnits.sub(function (u) {
-                const minsPub = bus.getPublisher();
-                if (u === sdk.UnitType.FOOT) minsPub.pub('set_da_distance_unit', 'feet', true, true);
-                else if (u === sdk.UnitType.METER) minsPub.pub('set_da_distance_unit', 'meters', true, true);
-            }, true);
-        } catch (e) {}
-
-        // 6. Initialize isolated Reversionary PFDViewService on MFD (active ONLY while mfdReversionaryActive === true)
-        if (pfdMod.PFDViewService) {
-            const revVs = new pfdMod.PFDViewService(bus);
-            const origRevInteraction = revVs.onInteractionEvent.bind(revVs);
-            revVs.onInteractionEvent = function (hEvt) {
-                if (!failureRuntime.mfdReversionaryActive) return false;
-                return origRevInteraction(hEvt);
+            // 4. Construct PFD-specific backplane instruments & controllers on MFD's bus
+            // Note: revControlBus filters hardware H-events / CRS / BARO / STD / CDI commands when inactive or when PFD is alive!
+            // Note: NavIndicatorController must defer initial cached bus notifications until HSI/VDI/FMA refs are rendered!
+            const bus = mfd.bus;
+            const revControlBus = createMfdRevControlBus(bus);
+            const revG1000Publisher = {
+                publishEvent: function (topic, data) {
+                    // Keep PFD popup softkeys (Alerts / ADF-DME / Tmr-Ref / Nearest) local to MFD so manual DISPLAY BACKUP
+                    // never triggers popups on a live PFD!
+                    if (topic === 'pfd_alert_push' || topic === 'pfd_dme_push' || topic === 'pfd_timerref_push' || topic === 'pfd_nearest_push') {
+                        try { bus.pub(topic, data, false, false); } catch (e) {}
+                        return;
+                    }
+                    if (mfd.g1000ControlPublisher && typeof mfd.g1000ControlPublisher.publishEvent === 'function') {
+                        return mfd.g1000ControlPublisher.publishEvent(topic, data);
+                    }
+                    try { bus.pub(topic, data, true, false); } catch (e) {}
+                }
             };
-            if (mfd.viewService && !mfd.viewService.__wtRevGuarded) {
-                mfd.viewService.__wtRevGuarded = true;
-                const origMfdInteraction = mfd.viewService.onInteractionEvent.bind(mfd.viewService);
-                mfd.viewService.onInteractionEvent = function (hEvt) {
-                    if (failureRuntime.mfdReversionaryActive) return false;
-                    return origMfdInteraction(hEvt);
+            const navProc = new sdk.NavProcessor(revControlBus, new pfdMod.NPConfig(revControlBus, mfd.planner));
+            const xpdrInst = new sdk.XPDRInstrument(revControlBus);
+            const ctrlSurfPub = sdk.ControlSurfacesPublisher ? new sdk.ControlSurfacesPublisher(bus, 3) : null;
+            const casXmlLogicHost = new sdk.CompositeLogicXMLHost();
+            const alertsSubj = new pfdMod.AlertsSubject(bus);
+            if (pfdMod.CasAlertsBridge) {
+                try { new pfdMod.CasAlertsBridge(bus); } catch (e) {}
+            }
+            const deferredNavSubs = [];
+            const deferredNavBus = {
+                on: function (topic, handler, paused) {
+                    const sub = bus.on(topic, handler, true);
+                    if (!paused) {
+                        deferredNavSubs.push(sub);
+                    }
+                    return sub;
+                },
+                off: function (topic, handler) {
+                    return bus.off(topic, handler);
+                },
+                pub: function (topic, data, sync, cached) {
+                    return bus.pub(topic, data, sync, cached);
+                },
+                getSubscriber: function () {
+                    return new sdk.EventSubscriber(deferredNavBus);
+                },
+                getPublisher: function () {
+                    return bus.getPublisher();
+                }
+            };
+            const navIndCtrl = new garmin.NavIndicatorController(deferredNavBus, mfd.fms);
+            navIndCtrl.bus = bus;
+            const iasDataProvider = new pfdMod.G1000AirspeedIndicatorDataProvider(bus, mfd.airframeOptions.airspeedIndicatorConfig);
+            const vSpeedMgr = new pfdMod.VSpeedUserSettingManager(bus, mfd.airframeOptions.vSpeedGroups);
+
+            // 5. Render 100% genuine Working Title PFD components (Figure 1-5 Reversionary Mode layout)
+            const FS = sdk.FSComponent;
+            const horizonRef = FS.createRef();
+            const hsiRef = FS.createRef();
+            const mapInsetRef = FS.createRef();
+            const bipRef = FS.createRef();
+            failureRuntime.mfdRevHorizonRef = horizonRef;
+            failureRuntime.mfdRevHsiRef = hsiRef;
+            failureRuntime.mfdRevMapInsetRef = mapInsetRef;
+            failureRuntime.mfdRevBipRef = bipRef;
+
+            FS.render(FS.buildComponent(pfdMod.PrimaryHorizonDisplay, {
+                ref: horizonRef,
+                bus: bus,
+                fms: mfd.fms,
+                flightPlanner: mfd.planner,
+                hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter
+            }), horizonEl);
+            FS.render(FS.buildComponent(pfdMod.HSI, {
+                ref: hsiRef,
+                bus: bus,
+                flightPlanner: mfd.planner,
+                navIndicatorController: navIndCtrl,
+                tas: mfd.tas,
+                unitsSettingManager: garmin.UnitsUserSettings.getManager(bus)
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.FlightDirector, { bus: bus }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.G1000AirspeedIndicator, {
+                dataProvider: iasDataProvider,
+                config: mfd.airframeOptions.airspeedIndicatorConfig,
+                vSpeedSettingManager: vSpeedMgr,
+                declutter: sdk.Subject.create(false)
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.VerticalSpeedIndicator, {
+                bus: bus,
+                navIndicatorController: navIndCtrl
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.Altimeter, {
+                bus: revControlBus,
+                g1000Publisher: revG1000Publisher,
+                hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.MarkerBeacon, { bus: bus }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.DMEWindow, { bus: bus, navIndicatorController: navIndCtrl }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.VerticalDeviation, { bus: bus, navIndicatorController: navIndCtrl }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.Fma, {
+                bus: bus,
+                planner: mfd.planner,
+                navController: navIndCtrl
+            }), navComEl);
+            FS.render(FS.buildComponent(pfdMod.BottomInfoPanel, {
+                ref: bipRef,
+                bus: bus,
+                controlPublisher: mfd.controlPublisher,
+                unitsSettingManager: garmin.UnitsUserSettings.getManager(bus)
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.WindOverlay, { bus: bus }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.MapInset, {
+                ref: mapInsetRef,
+                bus: bus,
+                flightPlanner: mfd.planner,
+                tas: mfd.tas
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.CAS, {
+                bus: bus,
+                logicHandler: casXmlLogicHost,
+                annunciations: mfd.airframeOptions.annunciationConfig,
+                cautionSoundId: 'tone_caution',
+                warningSoundId: 'tone_warning'
+            }), casEl);
+            FS.render(FS.buildComponent(pfdMod.WarningDisplay, {
+                bus: bus,
+                logicHandler: casXmlLogicHost,
+                warnings: mfd.airframeOptions.warningConfig
+            }), warnEl);
+
+            // 5b. Now that HSI, VDI, DMEWindow, VSI, and FMA refs are mounted, resume NavIndicatorController subscriptions & init backplane instruments
+            for (let i = 0; i < deferredNavSubs.length; i++) {
+                try { deferredNavSubs[i].resume(true); } catch (e) {}
+            }
+            navProc.init();
+            try {
+                if (typeof SimVar !== 'undefined') {
+                    const gpsDrives = Number(SimVar.GetSimVarValue('GPS DRIVES NAV1', 'Bool') || 0) > 0;
+                    const navSel = Number(SimVar.GetSimVarValue('AUTOPILOT NAV SELECTED', 'Number') || 1);
+                    if (!gpsDrives && navSel === 2 && typeof navProc.switchCdiSrc === 'function') {
+                        navProc.switchCdiSrc(1);
+                    }
+                }
+            } catch (e) {}
+            xpdrInst.init();
+            if (ctrlSurfPub) {
+                if (typeof ctrlSurfPub.init === 'function') ctrlSurfPub.init();
+                if (typeof ctrlSurfPub.startPublish === 'function') ctrlSurfPub.startPublish();
+            }
+            iasDataProvider.init();
+
+            // Drive NavProcessor, XPDRInstrument, ControlSurfacesPublisher, and CAS XML logic ONLY while MFD Reversionary is active
+            bus.getSubscriber().on('simTimeHiFreq').handle(function () {
+                if (!failureRuntime.mfdReversionaryActive) {
+                    return;
+                }
+                try { navProc.onUpdate(); } catch (e) {}
+                try { xpdrInst.onUpdate(); } catch (e) {}
+                try { if (ctrlSurfPub) ctrlSurfPub.onUpdate(); } catch (e) {}
+                try { casXmlLogicHost.update(mfd.deltaTime || 33); } catch (e) {}
+            });
+
+            // Ensure DA/MDA altitude units match user settings
+            try {
+                garmin.UnitsUserSettings.getManager(bus).altitudeUnits.sub(function (u) {
+                    const minsPub = bus.getPublisher();
+                    if (u === sdk.UnitType.FOOT) minsPub.pub('set_da_distance_unit', 'feet', false, true);
+                    else if (u === sdk.UnitType.METER) minsPub.pub('set_da_distance_unit', 'meters', false, true);
+                }, true);
+            } catch (e) {}
+
+            // 6. Initialize isolated Reversionary PFDViewService on MFD (active ONLY while mfdReversionaryActive === true)
+            if (pfdMod.PFDViewService) {
+                const revPopupTopics = {
+                    'pfd_alert_push': true,
+                    'pfd_dme_push': true,
+                    'pfd_timerref_push': true,
+                    'pfd_nearest_push': true
                 };
-            }
-            const facLoader = mfd.loader || new sdk.FacilityLoader(sdk.FacilityRepository.getRepository(bus));
-            revVs.registerView('FPL', function () { return FS.buildComponent(pfdMod.FPL, { viewService: revVs, bus: bus, fms: mfd.fms, title: 'Flight Plan', showTitle: true }); });
-            revVs.registerView('PROC', function () { return FS.buildComponent(pfdMod.PFDProc, { viewService: revVs, title: 'Procedures', showTitle: true, fms: mfd.fms }); });
-            revVs.registerView('DirectTo', function () { return FS.buildComponent(pfdMod.PFDDirectTo, { viewService: revVs, bus: bus, fms: mfd.fms, title: 'Direct To', showTitle: true }); });
-            revVs.registerView('WptInfo', function () { return FS.buildComponent(pfdMod.PFDWptInfo, { viewService: revVs, bus: bus, title: 'Waypoint Information', showTitle: true }); });
-            revVs.registerView('MessageDialog', function () { return FS.buildComponent(pfdMod.MessageDialog, { viewService: revVs, title: '', showTitle: false }); });
-            revVs.registerView('SetRunway', function () { return FS.buildComponent(pfdMod.PFDSetRunway, { viewService: revVs, title: 'Set Runway', showTitle: true }); });
-            revVs.registerView('SelectDeparture', function () { return FS.buildComponent(pfdMod.PFDSelectDepartureView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Departure', showTitle: true }); });
-            revVs.registerView('SelectApproach', function () { return FS.buildComponent(pfdMod.PFDSelectApproachView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Approach', showTitle: true, hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter }); });
-            revVs.registerView('SelectArrival', function () { return FS.buildComponent(pfdMod.PFDSelectArrivalView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Arrival', showTitle: true }); });
-            revVs.registerView(pfdMod.ContextMenuDialog.name, function () { return FS.buildComponent(pfdMod.ContextMenuDialog, { viewService: revVs, title: '', showTitle: false, upperKnobCanScroll: true }); });
-            revVs.registerView('PageMenuDialog', function () { return FS.buildComponent(pfdMod.PFDPageMenuDialog, { viewService: revVs, title: 'Page Menu', showTitle: true }); });
-            revVs.registerView(pfdMod.TimerRef.name, function () { return FS.buildComponent(pfdMod.TimerRef, { viewService: revVs, title: 'TimerRef', showTitle: false, bus: bus, vSpeedSettingManager: vSpeedMgr, unitsSettingManager: garmin.UnitsUserSettings.getManager(bus), hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter }); });
-            revVs.registerView(pfdMod.ADFDME.name, function () { return FS.buildComponent(pfdMod.ADFDME, { viewService: revVs, bus: bus, title: 'ADF/DME TUNING', showTitle: true, navIndicatorController: navIndCtrl }); });
-            revVs.registerView('WptDup', function () { return FS.buildComponent(pfdMod.PFDWptDupDialog, { viewService: revVs, title: 'Duplicate Waypoints', showTitle: true }); });
-            revVs.registerView(pfdMod.Nearest.name, function () { return FS.buildComponent(pfdMod.Nearest, { viewService: revVs, bus: bus, loader: facLoader, publisher: mfd.controlPublisher, title: 'Nearest Airports', showTitle: true }); });
-            revVs.registerView(pfdMod.PFDSetup.name, function () { return FS.buildComponent(pfdMod.PFDSetup, { viewService: revVs, title: 'PFD Setup Menu', showTitle: true, bus: bus }); });
-            revVs.registerView(pfdMod.Alerts.name, function () { return FS.buildComponent(pfdMod.Alerts, { data: alertsSubj, viewService: revVs, title: 'Alerts', showTitle: true }); });
-            revVs.registerView('SelectAirway', function () { return FS.buildComponent(pfdMod.PFDSelectAirway, { viewService: revVs, title: 'Select Airway', showTitle: true, fms: mfd.fms }); });
-            revVs.registerView('HoldAt', function () { return FS.buildComponent(pfdMod.PFDHold, { viewService: revVs, title: 'Hold at', showTitle: true, fms: mfd.fms, bus: bus }); });
-            failureRuntime.mfdRevViewService = revVs;
-        }
-
-        // 7. Register Reversionary PFD SoftKey menus on MFD's SoftKeyMenuSystem
-        const menuSys = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
-        if (menuSys && typeof menuSys.addMenu === 'function') {
-            const revRoot = new pfdMod.RootMenu(menuSys, mfd.controlPublisher, mfd.g1000ControlPublisher, bus);
-            revRoot.getItem(0).label.set('Engine');
-            const revEngHandler = function () { triggerAircraftEngineSoftkey(menuSys, revEngHandler); };
-            revRoot.getItem(0).handler = revEngHandler;
-            if (pfdMod.PFDUserSettings && pfdMod.PfdMapLayoutSettingMode) {
-                const mapLayoutSetting = pfdMod.PFDUserSettings.getManager(bus).getSetting('mapLayout');
-                revRoot.getItem(2).handler = function () {
-                    mapLayoutSetting.value = (mapLayoutSetting.value === pfdMod.PfdMapLayoutSettingMode.TFC)
-                        ? pfdMod.PfdMapLayoutSettingMode.Inset
-                        : pfdMod.PfdMapLayoutSettingMode.TFC;
+                const revVsBus = {
+                    on: function (topic, handler, paused) {
+                        if (revPopupTopics[topic]) {
+                            const wrapped = function (data) {
+                                if (!failureRuntime.mfdReversionaryActive) return;
+                                return handler(data);
+                            };
+                            return bus.on(topic, wrapped, paused);
+                        }
+                        return bus.on(topic, handler, paused);
+                    },
+                    off: function (topic, handler) { return bus.off(topic, handler); },
+                    pub: function (topic, data, sync, cached) { return bus.pub(topic, data, sync, cached); },
+                    getSubscriber: function () { return new sdk.EventSubscriber(revVsBus); },
+                    getPublisher: function () { return bus.getPublisher(); }
                 };
+                const revVs = new pfdMod.PFDViewService(revVsBus);
+                const origRevInteraction = revVs.onInteractionEvent.bind(revVs);
+                revVs.onInteractionEvent = function (hEvt) {
+                    if (!failureRuntime.mfdReversionaryActive) return false;
+                    return origRevInteraction(hEvt);
+                };
+                if (mfd.viewService && !mfd.viewService.__wtRevGuarded) {
+                    mfd.viewService.__wtRevGuarded = true;
+                    const origMfdInteraction = mfd.viewService.onInteractionEvent.bind(mfd.viewService);
+                    mfd.viewService.onInteractionEvent = function (hEvt) {
+                        if (failureRuntime.mfdReversionaryActive) return false;
+                        return origMfdInteraction(hEvt);
+                    };
+                }
+                const facLoader = mfd.loader || new sdk.FacilityLoader(sdk.FacilityRepository.getRepository(bus));
+                revVs.registerView('FPL', function () { return FS.buildComponent(pfdMod.FPL, { viewService: revVs, bus: bus, fms: mfd.fms, title: 'Flight Plan', showTitle: true }); });
+                revVs.registerView('PROC', function () { return FS.buildComponent(pfdMod.PFDProc, { viewService: revVs, title: 'Procedures', showTitle: true, fms: mfd.fms }); });
+                revVs.registerView('DirectTo', function () { return FS.buildComponent(pfdMod.PFDDirectTo, { viewService: revVs, bus: bus, fms: mfd.fms, title: 'Direct To', showTitle: true }); });
+                revVs.registerView('WptInfo', function () { return FS.buildComponent(pfdMod.PFDWptInfo, { viewService: revVs, bus: bus, title: 'Waypoint Information', showTitle: true }); });
+                revVs.registerView('MessageDialog', function () { return FS.buildComponent(pfdMod.MessageDialog, { viewService: revVs, title: '', showTitle: false }); });
+                revVs.registerView('SetRunway', function () { return FS.buildComponent(pfdMod.PFDSetRunway, { viewService: revVs, title: 'Set Runway', showTitle: true }); });
+                revVs.registerView('SelectDeparture', function () { return FS.buildComponent(pfdMod.PFDSelectDepartureView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Departure', showTitle: true }); });
+                revVs.registerView('SelectApproach', function () { return FS.buildComponent(pfdMod.PFDSelectApproachView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Approach', showTitle: true, hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter }); });
+                revVs.registerView('SelectArrival', function () { return FS.buildComponent(pfdMod.PFDSelectArrivalView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Arrival', showTitle: true }); });
+                revVs.registerView(pfdMod.ContextMenuDialog.name, function () { return FS.buildComponent(pfdMod.ContextMenuDialog, { viewService: revVs, title: '', showTitle: false, upperKnobCanScroll: true }); });
+                revVs.registerView('PageMenuDialog', function () { return FS.buildComponent(pfdMod.PFDPageMenuDialog, { viewService: revVs, title: 'Page Menu', showTitle: true }); });
+                revVs.registerView(pfdMod.TimerRef.name, function () { return FS.buildComponent(pfdMod.TimerRef, { viewService: revVs, title: 'TimerRef', showTitle: false, bus: bus, vSpeedSettingManager: vSpeedMgr, unitsSettingManager: garmin.UnitsUserSettings.getManager(bus), hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter }); });
+                revVs.registerView(pfdMod.ADFDME.name, function () { return FS.buildComponent(pfdMod.ADFDME, { viewService: revVs, bus: bus, title: 'ADF/DME TUNING', showTitle: true, navIndicatorController: navIndCtrl }); });
+                revVs.registerView('WptDup', function () { return FS.buildComponent(pfdMod.PFDWptDupDialog, { viewService: revVs, title: 'Duplicate Waypoints', showTitle: true }); });
+                revVs.registerView(pfdMod.Nearest.name, function () { return FS.buildComponent(pfdMod.Nearest, { viewService: revVs, bus: bus, loader: facLoader, publisher: mfd.controlPublisher, title: 'Nearest Airports', showTitle: true }); });
+                revVs.registerView(pfdMod.PFDSetup.name, function () { return FS.buildComponent(pfdMod.PFDSetup, { viewService: revVs, title: 'PFD Setup Menu', showTitle: true, bus: bus }); });
+                revVs.registerView(pfdMod.Alerts.name, function () { return FS.buildComponent(pfdMod.Alerts, { data: alertsSubj, viewService: revVs, title: 'Alerts', showTitle: true }); });
+                revVs.registerView('SelectAirway', function () { return FS.buildComponent(pfdMod.PFDSelectAirway, { viewService: revVs, title: 'Select Airway', showTitle: true, fms: mfd.fms }); });
+                revVs.registerView('HoldAt', function () { return FS.buildComponent(pfdMod.PFDHold, { viewService: revVs, title: 'Hold at', showTitle: true, fms: mfd.fms, bus: bus }); });
+                failureRuntime.mfdRevViewService = revVs;
             }
-            failureRuntime.mfdRevRootMenu = revRoot;
-            menuSys.addMenu('rev-pfd-root', revRoot);
-            menuSys.addMenu('map-hsi', new pfdMod.MapHSIMenu(menuSys));
-            menuSys.addMenu('map-hsi-layout', new pfdMod.MapHSILayoutMenu(menuSys));
-            menuSys.addMenu('pfd-opt', new pfdMod.PFDOptMenu(menuSys, mfd.controlPublisher, mfd.g1000ControlPublisher, bus));
-            menuSys.addMenu('svt', new pfdMod.SVTMenu(menuSys));
-            menuSys.addMenu('wind', new pfdMod.WindMenu(menuSys));
-            menuSys.addMenu('alt-units', new pfdMod.ALTUnitsMenu(menuSys));
-            menuSys.addMenu('xpdr', new pfdMod.XPDRMenu(menuSys, mfd.controlPublisher, mfd.g1000ControlPublisher, bus));
-            menuSys.addMenu('xpdr-code', new pfdMod.XPDRCodeMenu(menuSys, bus, mfd.g1000ControlPublisher));
+
+            // 7. Register Reversionary PFD SoftKey menus on MFD's SoftKeyMenuSystem
+            const menuSys = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
+            if (menuSys && typeof menuSys.addMenu === 'function') {
+                const revRoot = new pfdMod.RootMenu(menuSys, mfd.controlPublisher, revG1000Publisher, bus);
+                revRoot.getItem(0).label.set('Engine');
+                const revEngHandler = function () { triggerAircraftEngineSoftkey(menuSys, revEngHandler); };
+                revRoot.getItem(0).handler = revEngHandler;
+                if (pfdMod.PFDUserSettings && pfdMod.PfdMapLayoutSettingMode) {
+                    const mapLayoutSetting = pfdMod.PFDUserSettings.getManager(bus).getSetting('mapLayout');
+                    revRoot.getItem(2).handler = function () {
+                        mapLayoutSetting.value = (mapLayoutSetting.value === pfdMod.PfdMapLayoutSettingMode.TFC)
+                            ? pfdMod.PfdMapLayoutSettingMode.Inset
+                            : pfdMod.PfdMapLayoutSettingMode.TFC;
+                    };
+                }
+                failureRuntime.mfdRevRootMenu = revRoot;
+                menuSys.addMenu('rev-pfd-root', revRoot);
+                menuSys.addMenu('map-hsi', new pfdMod.MapHSIMenu(menuSys));
+                menuSys.addMenu('map-hsi-layout', new pfdMod.MapHSILayoutMenu(menuSys));
+                menuSys.addMenu('pfd-opt', new pfdMod.PFDOptMenu(menuSys, mfd.controlPublisher, revG1000Publisher, bus));
+                menuSys.addMenu('svt', new pfdMod.SVTMenu(menuSys));
+                menuSys.addMenu('wind', new pfdMod.WindMenu(menuSys));
+                menuSys.addMenu('alt-units', new pfdMod.ALTUnitsMenu(menuSys));
+                menuSys.addMenu('xpdr', new pfdMod.XPDRMenu(menuSys, mfd.controlPublisher, revG1000Publisher, bus));
+                menuSys.addMenu('xpdr-code', new pfdMod.XPDRCodeMenu(menuSys, bus, revG1000Publisher));
+            }
+
+            // Sync radio states & active CDI source immediately
+            try {
+                mfd.controlPublisher.publishEvent('publish_radio_states', true);
+                mfd.controlPublisher.publishEvent('init_cdi', true);
+            } catch (e) {}
+
+            // Replay existing alerts locally into MFD's AlertsSubject so Alerts softkey & popup are populated immediately
+            try {
+                const pub = bus.getPublisher();
+                const curEff = computeEffectiveAvionicsFailureState();
+                const alerts = buildExpectedSystemAlerts(curEff);
+                for (let i = 0; i < alerts.length; i++) {
+                    pub.pub('alerts_push', { key: alerts[i].key, title: alerts[i].title, message: alerts[i].message }, false, false);
+                }
+            } catch (e) {}
+
+            failureRuntime.mfdRevMounted = true;
+            return true;
+        } catch (err) {
+            console.error('WTG1000NxiEnhancements: mountMfdReversionaryComponentsWithSources failed', err);
+            cleanupPartialMount();
+            return false;
         }
-
-        // Sync radio states & active CDI source immediately
-        try {
-            mfd.controlPublisher.publishEvent('publish_radio_states', true);
-            mfd.controlPublisher.publishEvent('init_cdi', true);
-        } catch (e) {}
-
-        // Replay existing alerts into MFD's AlertsSubject so Alerts softkey & popup are populated immediately
-        try {
-            const pub = bus.getPublisher();
-            const curEff = computeEffectiveAvionicsFailureState();
-            const alerts = buildExpectedSystemAlerts(curEff);
-            for (let i = 0; i < alerts.length; i++) {
-                pub.pub('alerts_push', { key: alerts[i].key, title: alerts[i].title, message: alerts[i].message }, true, false);
-            }
-        } catch (e) {}
-
-        failureRuntime.mfdRevMounted = true;
-        return true;
     }
 
     function fetchTextFileViaXhr(url, onDone) {
@@ -9869,6 +12927,64 @@
         }
     }
 
+    function buildPfdAssetUrlCandidates(ext) {
+        const isV2 = isWtg1000V2Runtime();
+        const list = [];
+        const add = function (u) { if (u && list.indexOf(u) < 0) list.push(u); };
+        try {
+            if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+                const sel = ext === 'css' ? 'link[href]' : 'script[src]';
+                const attr = ext === 'css' ? 'href' : 'src';
+                const nodes = document.querySelectorAll(sel);
+                for (let i = 0; i < nodes.length; i++) {
+                    const raw = String(nodes[i].getAttribute ? (nodes[i].getAttribute(attr) || '') : (nodes[i][attr] || ''));
+                    if (/\/wtg1000v?2?\/mfd\/mfd\.(css|js)$/i.test(raw)) {
+                        add(raw.replace(/\/mfd\/mfd\.(css|js)$/i, function (m) {
+                            return m.replace(/mfd/gi, function (tok) { return tok === tok.toUpperCase() ? 'PFD' : 'pfd'; });
+                        }));
+                    }
+                }
+            }
+        } catch (e) {}
+        if (isV2) {
+            if (ext === 'css') {
+                add('/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/PFD.css');
+                add('/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/pfd.css');
+                add('/Pages/VCockpit/Instruments/NavSystems/WTG1000v2/PFD/PFD.css');
+            } else {
+                add('/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/pfd.js');
+                add('/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/PFD.js');
+                add('/Pages/VCockpit/Instruments/NavSystems/WTG1000v2/PFD/PFD.js');
+            }
+        } else {
+            if (ext === 'css') {
+                add('/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.css');
+            } else {
+                add('/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.js');
+            }
+        }
+        return list;
+    }
+
+    function fetchFirstTextViaXhr(urls, onDone) {
+        let idx = 0;
+        const next = function () {
+            if (idx >= urls.length) {
+                onDone(null);
+                return;
+            }
+            const url = urls[idx++];
+            fetchTextFileViaXhr(url, function (txt) {
+                if (txt) {
+                    onDone(txt);
+                } else {
+                    next();
+                }
+            });
+        };
+        next();
+    }
+
     function ensureMfdNativeReversionaryMounted(onReady) {
         if (failureRuntime.mfdRevMounted) {
             if (typeof onReady === 'function') onReady(true);
@@ -9889,20 +13005,15 @@
             }
         };
 
-        const isV2 = isWtg1000V2Runtime();
-        const pfdCssUrl = isV2
-            ? '/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/PFD.css'
-            : '/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.css';
-        const pfdJsUrl = isV2
-            ? '/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/pfd.js'
-            : '/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.js';
+        const cssUrls = buildPfdAssetUrlCandidates('css');
+        const jsUrls = buildPfdAssetUrlCandidates('js');
 
-        fetchTextFileViaXhr(pfdCssUrl, function (cssText) {
+        fetchFirstTextViaXhr(cssUrls, function (cssText) {
             if (!cssText) {
                 finishAll(false);
                 return;
             }
-            fetchTextFileViaXhr(pfdJsUrl, function (jsText) {
+            fetchFirstTextViaXhr(jsUrls, function (jsText) {
                 if (!jsText) {
                     finishAll(false);
                     return;
@@ -9919,13 +13030,14 @@
     }
 
     function syncMfdNativeReversionaryMode(eff) {
-        if (!failureRuntime.isMfd || typeof document === 'undefined' || !document.body) return;
+        if (!failureRuntime.isMfd || typeof document === 'undefined' || !document.body) return true;
         const wantRev = Boolean(eff.mfdReversionary);
         if (!wantRev && !failureRuntime.mfdReversionaryActive) {
-            return;
+            failureRuntime.mfdRevPendingUntilMenuInit = false;
+            return true;
         }
         if (wantRev && failureRuntime.mfdReversionaryActive && failureRuntime.mfdRevMounted) {
-            return;
+            return true;
         }
 
         const mfd = typeof document.querySelector === 'function' ? document.querySelector('wtg1000-mfd') : null;
@@ -9933,12 +13045,14 @@
 
         if (!wantRev) {
             failureRuntime.mfdReversionaryActive = false;
+            failureRuntime.mfdRevPendingUntilMenuInit = false;
             if (document.body.classList) {
                 document.body.classList.remove('wt-mfd-reversionary-active');
             }
             if (typeof document.body.removeAttribute === 'function') {
                 document.body.removeAttribute('reversionary');
             }
+            setMfdRevHorizonAwake(false);
             try {
                 if (failureRuntime.mfdRevViewService) {
                     failureRuntime.mfdRevViewService.clearStack(true);
@@ -9951,6 +13065,13 @@
                 }
             } catch (e) {}
             try {
+                const mfdMod = window.g1000nximfd || {};
+                const enginePageVal = (mfdMod.EISPageTypes && mfdMod.EISPageTypes.Engine !== undefined) ? mfdMod.EISPageTypes.Engine : 0;
+                if (failureRuntime.bus && typeof failureRuntime.bus.getPublisher === 'function') {
+                    failureRuntime.bus.getPublisher().pub('eis_page_select', enginePageVal, false, true);
+                }
+            } catch (e) {}
+            try {
                 if (menuSys && typeof menuSys.clear === 'function') {
                     menuSys.clear();
                     menuSys.pushMenu('navmap-root');
@@ -9959,13 +13080,33 @@
                     mfd.viewService.open(failureRuntime.mfdSavedPageKey || 'NavMapPage');
                 }
             } catch (e) {}
-            return;
+            return true;
+        }
+
+        // Defer boot-time MFD reversionary activation until MFD's navmap-root softkey menu is registered
+        if (!isMfdMenuSystemReady()) {
+            failureRuntime.mfdRevPendingUntilMenuInit = true;
+            return false;
+        }
+        failureRuntime.mfdRevPendingUntilMenuInit = false;
+
+        if (!failureRuntime.mfdRevMounted && failureRuntime.mfdRevRetryAfterMs && Date.now() < failureRuntime.mfdRevRetryAfterMs) {
+            return false;
         }
 
         // Entering MFD Reversionary Mode
         ensureMfdNativeReversionaryMounted(function (ok) {
+            if (!ok) {
+                failureRuntime.mfdRevRetryAfterMs = Date.now() + 2000;
+                failureRuntime.lastStateSig = '';
+                return;
+            }
+            failureRuntime.mfdRevRetryAfterMs = 0;
             const latestEff = computeEffectiveAvionicsFailureState();
-            if (!ok || !latestEff.mfdReversionary) return;
+            if (!latestEff.mfdReversionary) {
+                setMfdRevHorizonAwake(false);
+                return;
+            }
             if (failureRuntime.mfdReversionaryActive) return;
             failureRuntime.mfdReversionaryActive = true;
 
@@ -9984,6 +13125,8 @@
             if (typeof document.body.setAttribute === 'function') {
                 document.body.setAttribute('reversionary', 'true');
             }
+
+            setMfdRevHorizonAwake(true);
 
             // Configure Reversionary OAT & Inset Map layout immediately (matching Garmin Fig. 1-5)
             try {
@@ -10011,10 +13154,10 @@
                     failureRuntime.mfdRevBipRef.instance.tempBox.instance.classList.add('reversionary');
                 }
                 if (failureRuntime.mfdRevRootMenu) {
+                    const curMenuSysForEng = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
                     failureRuntime.mfdRevRootMenu.getItem(0).label.set('Engine');
-                    failureRuntime.mfdRevRootMenu.getItem(0).handler = function () {
-                        if (menuSys) menuSys.pushMenu('engine-menu');
-                    };
+                    const revEngHandler = function () { triggerAircraftEngineSoftkey(curMenuSysForEng, revEngHandler); };
+                    failureRuntime.mfdRevRootMenu.getItem(0).handler = revEngHandler;
                 }
             } catch (e) {}
 
@@ -10027,27 +13170,30 @@
             } catch (e) {}
 
             // Force immediate failure/Red-X/integrity pass onto the newly mounted Reversionary PFD instruments
-            failureRuntime.lastStateSig = '';
-            failureRuntime.lastBusStates = {};
-            applyAvionicsFailureStateToDisplay(latestEff);
+            if (latestEff.hasModLruOrExtraFail || failureRuntime.hasEverAppliedFailure) {
+                failureRuntime.lastStateSig = '';
+                failureRuntime.lastBusStates = {};
+                applyAvionicsFailureStateToDisplay(latestEff);
+            }
         });
+        return Boolean(failureRuntime.mfdRevMounted && failureRuntime.mfdReversionaryActive);
     }
 
     function publishLiveReversionaryDomTelemetry() {
         try {
             if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
-            const rectOf = function (sel) {
-                const el = document.querySelector(sel);
-                if (!el || typeof el.getBoundingClientRect !== 'function') return null;
-                return el.getBoundingClientRect();
-            };
             if (failureRuntime.isMfd) {
-                safeSetSimVar('L:WTG1000_DBG_MFD_REV_MOUNTED', 'Number', failureRuntime.mfdRevMounted ? 1 : 0);
-                safeSetSimVar('L:WTG1000_DBG_MFD_REV_ACTIVE', 'Number', failureRuntime.mfdReversionaryActive ? 1 : 0);
+                setFailureTelemetrySimVar('L:WTG1000_DBG_MFD_REV_MOUNTED', 'Number', failureRuntime.mfdRevMounted ? 1 : 0);
+                setFailureTelemetrySimVar('L:WTG1000_DBG_MFD_REV_ACTIVE', 'Number', failureRuntime.mfdReversionaryActive ? 1 : 0);
                 if (!failureRuntime.mfdReversionaryActive) {
-                    safeSetSimVar('L:WTG1000_DBG_MFD_REV_DOM_MASK', 'Number', 0);
+                    setFailureTelemetrySimVar('L:WTG1000_DBG_MFD_REV_DOM_MASK', 'Number', 0);
                     return;
                 }
+                const rectOf = function (sel) {
+                    const el = document.querySelector(sel);
+                    if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+                    return el.getBoundingClientRect();
+                };
                 let mask = 0;
                 const rHorWrap = rectOf('#HorizonContainer');
                 const rAtt = rectOf('#HorizonContainer .attitude-container');
@@ -10072,15 +13218,20 @@
                 if (rEis && rEis.left < 10 && rEis.width >= 145 && rEis.height >= 550) mask |= 256;
                 const skLabels = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('.softkey-tab-label') : [];
                 if (skLabels.length >= 12 && skLabels[0].textContent === 'Engine' && skLabels[1].textContent === 'Map/HSI' && skLabels[5].textContent === 'CDI') mask |= 512;
-                safeSetSimVar('L:WTG1000_DBG_MFD_REV_DOM_MASK', 'Number', mask);
+                setFailureTelemetrySimVar('L:WTG1000_DBG_MFD_REV_DOM_MASK', 'Number', mask);
             } else if (failureRuntime.isPfd) {
                 if (!failureRuntime.pfdReversionaryActive) {
-                    safeSetSimVar('L:WTG1000_DBG_PFD_REV_DOM_OK', 'Number', 0);
+                    setFailureTelemetrySimVar('L:WTG1000_DBG_PFD_REV_DOM_OK', 'Number', 0);
                 } else {
+                    const rectOf = function (sel) {
+                        const el = document.querySelector(sel);
+                        if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+                        return el.getBoundingClientRect();
+                    };
                     const rEis = rectOf('.eis:not(.hidden)');
                     const rOat = rectOf('.bip-temp-box.reversionary');
                     const ok = (rEis && rEis.width >= 140 && rEis.height >= 500 && rOat && rOat.left >= 150) ? 1 : 0;
-                    safeSetSimVar('L:WTG1000_DBG_PFD_REV_DOM_OK', 'Number', ok);
+                    setFailureTelemetrySimVar('L:WTG1000_DBG_PFD_REV_DOM_OK', 'Number', ok);
                 }
             }
         } catch (e) {}
@@ -10121,46 +13272,95 @@
         } catch (e) {}
     }
 
-    function applyAvionicsFailureStateToDisplay(eff) {
-        ensureFailureSystemDomStyles();
+    function isMfdPhysicallyPowered(eff) {
+        if (eff && eff.gdu2Fail) return false;
+        if (failureRuntime.realMfdPowerOn === false) return false;
+        try {
+            if (typeof SimVar !== 'undefined') {
+                const av1 = Number(SimVar.GetSimVarValue('CIRCUIT AVIONICS ON:1', 'Bool') || 0);
+                const av2 = Number(SimVar.GetSimVarValue('CIRCUIT AVIONICS ON:2', 'Bool') || 0);
+                const mainVolt = Number(SimVar.GetSimVarValue('ELECTRICAL MAIN BUS VOLTAGE', 'Volts') || 0);
+                if (av2 > 0) {
+                    failureRuntime.everSawAvionicsBus2On = true;
+                    return true;
+                }
+                if (av1 > 0 && av2 === 0 && (failureRuntime.everSawAvionicsBus2On || failureRuntime.realMfdPowerOn !== true)) {
+                    return false;
+                }
+                if (mainVolt > 0 && mainVolt < 5) {
+                    return false;
+                }
+            }
+        } catch (e) {}
+        return true;
+    }
 
-        // Update pitot/static lock snapshots before anything else
+    function applyAvionicsFailureStateToDisplay(eff) {
+        // Update pitot/static lock snapshots before anything else (fallback to rawIndAltFt if rawPressAltFt is 0)
         if (eff.pitotBlocked && !failureRuntime.pitotLocked) {
             failureRuntime.pitotLocked = true;
             failureRuntime.pitotLockIasKts = failureRuntime.rawIasKts;
-            failureRuntime.pitotLockPressAltFt = failureRuntime.rawPressAltFt;
+            failureRuntime.pitotLockPressAltFt = failureRuntime.rawPressAltFt || failureRuntime.rawIndAltFt;
         } else if (!eff.pitotBlocked) {
             failureRuntime.pitotLocked = false;
         }
         if (eff.staticBlocked && !failureRuntime.staticLocked) {
             failureRuntime.staticLocked = true;
             failureRuntime.staticLockIndAltFt = failureRuntime.rawIndAltFt;
-            failureRuntime.staticLockPressAltFt = failureRuntime.rawPressAltFt;
+            failureRuntime.staticLockPressAltFt = failureRuntime.rawPressAltFt || failureRuntime.rawIndAltFt;
         } else if (!eff.staticBlocked) {
             failureRuntime.staticLocked = false;
         }
 
-        // Enforce AP servo / sensor disconnects on every tick
-        enforceAutopilotFailureLimits(eff);
+        const hasModLruOrExtraFail = Boolean(
+            eff.hasModLruOrExtraFail !== undefined
+                ? eff.hasModLruOrExtraFail
+                : (eff.rawLruMask !== 0 || (eff.rawExtraMask & ~FAIL_EXTRA_BIT.DISPLAY_BACKUP) !== 0 || eff.hasLegacyModFail)
+        );
+        const hasRevNeed = Boolean(
+            eff.reversionaryActive || eff.pfdReversionary || eff.mfdReversionary || eff.displayBackup ||
+            failureRuntime.pfdReversionaryActive || failureRuntime.mfdReversionaryActive
+        );
 
-        // Publish telemetry L:Vars for external Instructor Station
-        const expectedAlerts = buildExpectedSystemAlerts(eff);
-        safeSetSimVar('L:WTG1000_EFFECTIVE_LRU_MASK', 'Number', eff.effectiveLruMask);
-        safeSetSimVar('L:WTG1000_ACTIVE_ALERT_COUNT', 'Number', expectedAlerts.length);
-        safeSetSimVar('L:WTG1000_GPS_DR_ACTIVE', 'Number', eff.drMode ? 1 : 0);
-        safeSetSimVar('L:WTG1000_GPS_LOI_ACTIVE', 'Number', eff.gpsLoi ? 1 : 0);
-        safeSetSimVar('L:WTG1000_REVERSIONARY_ACTIVE', 'Number', eff.displayBackup ? 1 : 0);
+        // Publish telemetry L:Vars for external Instructor Station (only when values actually change)
+        const expectedAlerts = (hasModLruOrExtraFail || failureRuntime.hasEverAppliedFailure || eff.effectiveLruMask !== 0)
+            ? buildExpectedSystemAlerts(eff)
+            : [];
+        setFailureTelemetrySimVar('L:WTG1000_EFFECTIVE_LRU_MASK', 'Number', eff.effectiveLruMask);
+        setFailureTelemetrySimVar('L:WTG1000_ACTIVE_ALERT_COUNT', 'Number', expectedAlerts.length);
+        setFailureTelemetrySimVar('L:WTG1000_GPS_DR_ACTIVE', 'Number', eff.drMode ? 1 : 0);
+        setFailureTelemetrySimVar('L:WTG1000_GPS_LOI_ACTIVE', 'Number', eff.gpsLoi ? 1 : 0);
+        setFailureTelemetrySimVar('L:WTG1000_REVERSIONARY_ACTIVE', 'Number', eff.displayBackup ? 1 : 0);
 
-        // Handle GPS INTEG OK 5-second window on recovery from GPS LOI (Table 2-4, p. 69)
-        const nowMs = Date.now();
-        if (eff.gpsLoi) {
-            failureRuntime.wasGpsLoi = true;
-            failureRuntime.gpsIntegOkUntilMs = 0;
-        } else if (failureRuntime.wasGpsLoi) {
-            failureRuntime.wasGpsLoi = false;
-            failureRuntime.gpsIntegOkUntilMs = nowMs + 5000;
+        // Normal-flight zero-side-effect guard: when NO mod failures and NO reversionary override are active
+        // AND the engine has never injected a mod failure, leave stock Cold & Dark warm-up Red-Xs,
+        // native GPS LOI / GPS INTEG OK, and native MSFS circuit-breaker failures 100% untouched!
+        if (!hasModLruOrExtraFail && !failureRuntime.hasEverAppliedFailure && !hasRevNeed) {
+            return;
         }
-        const showGpsIntegOk = !eff.gpsLoi && nowMs < failureRuntime.gpsIntegOkUntilMs;
+
+        ensureFailureSystemDomStyles();
+
+        if (hasModLruOrExtraFail) {
+            failureRuntime.hasEverAppliedFailure = true;
+            // Enforce AP servo / sensor disconnects on every tick while a mod failure is active
+            enforceAutopilotFailureLimits(eff);
+        }
+
+        const runFailureBusAndDom = Boolean(hasModLruOrExtraFail || failureRuntime.hasEverAppliedFailure);
+
+        // Handle GPS INTEG OK 5-second window on recovery from mod-injected GPS LOI (Table 2-4, p. 69)
+        const nowMs = Date.now();
+        if (runFailureBusAndDom) {
+            if (eff.gpsLoi) {
+                failureRuntime.wasGpsLoi = true;
+                failureRuntime.gpsIntegOkUntilMs = 0;
+            } else if (failureRuntime.wasGpsLoi) {
+                failureRuntime.wasGpsLoi = false;
+                failureRuntime.gpsIntegOkUntilMs = nowMs + 5000;
+            }
+        }
+        const showGpsIntegOk = runFailureBusAndDom && !eff.gpsLoi && nowMs < failureRuntime.gpsIntegOkUntilMs;
 
         const sig = [
             eff.effectiveLruMask, eff.rawExtraMask, eff.displayBackup ? 1 : 0,
@@ -10183,59 +13383,71 @@
         const pub = (bus && typeof bus.getPublisher === 'function') ? bus.getPublisher() : null;
 
         if (pub) {
-            // 1. ADC & Airspeed/Altitude/Temp data-valid topics
-            const desiredAdc = eff.gdc1Fail ? 'Failed' : 'On';
-            pubSystemStateIfChanged(pub, 'adc', 'adc_state', 1, desiredAdc);
-            pubSystemStateIfChanged(pub, 'adc1', 'adc_state_1', 1, desiredAdc);
-            try {
-                pub.pub('adc_airspeed_data_valid_1', !eff.iasInvalid, false, true);
-                pub.pub('adc_altitude_data_valid_1', !eff.altInvalid, false, true);
-                pub.pub('adc_temperature_data_valid_1', !eff.oatInvalid && !eff.tasInvalid, false, true);
-            } catch (e) {}
+            if (runFailureBusAndDom) {
+                // 1. ADC & Airspeed/Altitude/Temp data-valid topics
+                const desiredAdc = eff.gdc1Fail ? 'Failed' : 'On';
+                pubSystemStateIfChanged(pub, 'adc', 'adc_state', 1, desiredAdc);
+                pubSystemStateIfChanged(pub, 'adc1', 'adc_state_1', 1, desiredAdc);
+                try {
+                    pub.pub('adc_airspeed_data_valid_1', !eff.iasInvalid, false, true);
+                    pub.pub('adc_altitude_data_valid_1', !eff.altInvalid, false, true);
+                    pub.pub('adc_temperature_data_valid_1', !eff.oatInvalid && !eff.tasInvalid, false, true);
+                } catch (e) {}
 
-            // 2. AHRS & Magnetometer (Note: keep ahrs_state 'On' when ONLY GMU1 fails so Attitude stays valid!)
-            const desiredAhrs = eff.attInvalid ? 'Failed' : (eff.attAligning ? 'Initializing' : 'On');
-            pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, desiredAhrs);
-            pubSystemStateIfChanged(pub, 'mag', 'magnetometer_state', 1, eff.gmu1Fail ? 'Failed' : 'On');
-            if (eff.gmu1Fail && desiredAhrs === 'On') {
-                // Stock AHRSSystem sets ahrs_state='Failed' when magnetometer_state!='On'; immediately restore ahrs_state='On'!
-                failureRuntime.lastBusStates.ahrs = 'Failed';
-                pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, 'On');
-            }
-
-            // 3. GIA1 / GIA2, GEA1, GTX1 (only assert GIA1/2 bus overrides from our Instructor Station mask so native aircraft CBs are never overwritten)
-            pubSystemStateIfChanged(pub, 'gia1', 'avionicscomputer_state_1', 1, eff.injectedGia1Fail ? 'Failed' : 'On');
-            pubSystemStateIfChanged(pub, 'gia2', 'avionicscomputer_state_2', 2, eff.injectedGia2Fail ? 'Failed' : 'On');
-            pubSystemStateIfChanged(pub, 'gea1', 'engineairframe_state', 1, eff.gea1Fail ? 'Failed' : 'On');
-            pubSystemStateIfChanged(pub, 'xpdr', 'transponder_state', 1, eff.gtx1Fail ? 'Failed' : 'On');
-
-            // 4. Synchronize PFD & MFD Reversionary Alerts Window & Flashing Alerts Softkey
-            if (failureRuntime.isPfd || failureRuntime.isMfd) {
-                const nextMap = {};
-                for (let i = 0; i < expectedAlerts.length; i++) {
-                    const a = expectedAlerts[i];
-                    nextMap[a.key] = a;
-                    if (!failureRuntime.activeAlertKeys[a.key]) {
-                        failureRuntime.activeAlertKeys[a.key] = true;
-                        try {
-                            pub.pub('alerts_push', { key: a.key, title: a.title, message: a.message }, true, false);
-                        } catch (e) {}
-                    }
+                // 2. AHRS & Magnetometer (keep ahrs_state 'On' when ONLY GMU1 fails AND on GMU1 recovery so healthy Attitude never resets into 45s align!)
+                const desiredAhrs = eff.attInvalid ? 'Failed' : (eff.attAligning ? 'Initializing' : 'On');
+                const gmu1JustRecovered = failureRuntime.wasGmu1Fail && !eff.gmu1Fail && desiredAhrs === 'On';
+                failureRuntime.wasGmu1Fail = Boolean(eff.gmu1Fail);
+                if (gmu1JustRecovered) {
+                    failureRuntime.gmu1RecoveryGuardUntilMs = nowMs + 3000;
                 }
-                const oldKeys = Object.keys(failureRuntime.activeAlertKeys);
-                for (let i = 0; i < oldKeys.length; i++) {
-                    const ok = oldKeys[i];
-                    if (!nextMap[ok]) {
-                        delete failureRuntime.activeAlertKeys[ok];
-                        try {
-                            pub.pub('alerts_remove', ok, true, false);
-                        } catch (e) {}
+                pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, desiredAhrs);
+                pubSystemStateIfChanged(pub, 'mag', 'magnetometer_state', 1, eff.gmu1Fail ? 'Failed' : 'On');
+                if ((eff.gmu1Fail || gmu1JustRecovered) && desiredAhrs === 'On') {
+                    // Stock AHRSSystem sets ahrs_state='Failed' when magnetometer_state!='On' and 'Initializing' on Mag recovery;
+                    // immediately restore ahrs_state='On'!
+                    failureRuntime.lastBusStates.ahrs = gmu1JustRecovered ? 'Initializing' : 'Failed';
+                    pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, 'On');
+                }
+
+                // 3. GIA1 / GIA2, GEA1, GTX1 (only assert GIA1/2 bus overrides from our Instructor Station mask so native aircraft CBs are never overwritten)
+                pubSystemStateIfChanged(pub, 'gia1', 'avionicscomputer_state_1', 1, eff.injectedGia1Fail ? 'Failed' : 'On');
+                pubSystemStateIfChanged(pub, 'gia2', 'avionicscomputer_state_2', 2, eff.injectedGia2Fail ? 'Failed' : 'On');
+                pubSystemStateIfChanged(pub, 'gea1', 'engineairframe_state', 1, eff.gea1Fail ? 'Failed' : 'On');
+                pubSystemStateIfChanged(pub, 'xpdr', 'transponder_state', 1, eff.gtx1Fail ? 'Failed' : 'On');
+
+                // 4. Synchronize PFD & MFD Reversionary Alerts Window & Flashing Alerts Softkey (local publish per display to prevent duplicate cross-bus bouncing)
+                if (failureRuntime.isPfd || failureRuntime.isMfd) {
+                    const nextMap = {};
+                    for (let i = 0; i < expectedAlerts.length; i++) {
+                        const a = expectedAlerts[i];
+                        nextMap[a.key] = a;
+                        if (!failureRuntime.activeAlertKeys[a.key]) {
+                            failureRuntime.activeAlertKeys[a.key] = true;
+                            try {
+                                pub.pub('alerts_push', { key: a.key, title: a.title, message: a.message }, false, false);
+                            } catch (e) {}
+                        }
+                    }
+                    const oldKeys = Object.keys(failureRuntime.activeAlertKeys);
+                    for (let i = 0; i < oldKeys.length; i++) {
+                        const ok = oldKeys[i];
+                        if (!nextMap[ok]) {
+                            delete failureRuntime.activeAlertKeys[ok];
+                            try {
+                                pub.pub('alerts_remove', ok, false, false);
+                            } catch (e) {}
+                        }
                     }
                 }
             }
 
             // 5. PFD Reversionary Mode (manual DISPLAY BACKUP pressed while PFD is operative)
             if (failureRuntime.isPfd && typeof document !== 'undefined' && document.body && eff.pfdReversionary !== failureRuntime.pfdReversionaryActive) {
+                if (failureRuntime.pfdRevSyncTimer && typeof clearTimeout === 'function') {
+                    clearTimeout(failureRuntime.pfdRevSyncTimer);
+                    failureRuntime.pfdRevSyncTimer = null;
+                }
                 failureRuntime.pfdReversionaryActive = eff.pfdReversionary;
                 const Sc = window.ScreenState || { ON: 3, REVERSIONARY: 4 };
                 const pfdInst = typeof document.querySelector === 'function' ? document.querySelector('wtg1000-pfd') : null;
@@ -10246,10 +13458,12 @@
                     if (typeof document.body.setAttribute === 'function') {
                         document.body.setAttribute('reversionary', 'true');
                     }
+                    failureRuntime.applyingBusGuard = true;
                     try {
                         pub.pub('mfd_power_on', false, false, true);
                         pub.pub('vc_screen_state', { current: Sc.REVERSIONARY || 4, previous: Sc.ON || 3 }, false, true);
                     } catch (e) {}
+                    failureRuntime.applyingBusGuard = false;
                     try {
                         if (pfdInst && pfdInst.eisXmlLogicHost && typeof pfdInst.eisXmlLogicHost.setIsPaused === 'function') {
                             pfdInst.eisXmlLogicHost.setIsPaused(false);
@@ -10258,147 +13472,264 @@
                         if (pfdTemp && pfdTemp.classList) pfdTemp.classList.add('reversionary');
                         if (pfdInset && pfdInset.classList) pfdInset.classList.add('reversionary');
                     } catch (e) {}
-                } else {
-                    if (typeof document.body.removeAttribute === 'function') {
-                        document.body.removeAttribute('reversionary');
+                    if (typeof setTimeout === 'function') {
+                        failureRuntime.pfdRevSyncTimer = setTimeout(function () {
+                            failureRuntime.pfdRevSyncTimer = null;
+                            if (!failureRuntime.pfdReversionaryActive) return;
+                            try {
+                                const eisNow = document.querySelector('.eis');
+                                const tempNow = document.querySelector('.bip-temp-box');
+                                const insetNow = document.querySelector('.map-inset');
+                                if (eisNow && eisNow.classList) eisNow.classList.remove('hidden');
+                                if (tempNow && tempNow.classList) tempNow.classList.add('reversionary');
+                                if (insetNow && insetNow.classList) insetNow.classList.add('reversionary');
+                            } catch (e) {}
+                        }, 1100);
                     }
-                    try {
-                        pub.pub('mfd_power_on', true, false, true);
-                        pub.pub('vc_screen_state', { current: Sc.ON || 3, previous: Sc.REVERSIONARY || 4 }, false, true);
-                    } catch (e) {}
-                    try {
-                        if (pfdInst && pfdInst.eisXmlLogicHost && typeof pfdInst.eisXmlLogicHost.setIsPaused === 'function') {
-                            pfdInst.eisXmlLogicHost.setIsPaused(true);
+                } else {
+                    const mfdPowered = isMfdPhysicallyPowered(eff);
+                    // Only assert mfd_power_on=true and hide PFD EIS if MFD is physically powered (e.g. Avionics Bus 2 ON)!
+                    if (mfdPowered) {
+                        if (typeof document.body.removeAttribute === 'function') {
+                            document.body.removeAttribute('reversionary');
                         }
-                        if (pfdEis && pfdEis.classList) pfdEis.classList.add('hidden');
-                        if (pfdTemp && pfdTemp.classList) pfdTemp.classList.remove('reversionary');
-                        if (pfdInset && pfdInset.classList) pfdInset.classList.remove('reversionary');
-                    } catch (e) {}
+                        // Pop any open PFD EIS softkey submenus (engine-menu / lean-menu / system-menu / fuel-rem-menu) back to root
+                        try {
+                            const pfdMenuSys = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
+                            if (pfdMenuSys) {
+                                const curMenu = pfdMenuSys.currentMenu && typeof pfdMenuSys.currentMenu.get === 'function' ? pfdMenuSys.currentMenu.get() : null;
+                                let inEisMenu = false;
+                                if (curMenu) {
+                                    const ctor = (curMenu.constructor && curMenu.constructor.name) ? String(curMenu.constructor.name) : '';
+                                    if (/EngineMenu|LeanMenu|SystemMenu|FuelRemMenu/i.test(ctor)) {
+                                        inEisMenu = true;
+                                    } else if (typeof pfdMenuSys.getMenu === 'function') {
+                                        const eisKeys = ['engine-menu', 'lean-menu', 'system-menu', 'fuel-rem-menu'];
+                                        for (let ek = 0; ek < eisKeys.length; ek++) {
+                                            if (pfdMenuSys.getMenu(eisKeys[ek]) === curMenu) {
+                                                inEisMenu = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (inEisMenu && typeof pfdMenuSys.clear === 'function' && typeof pfdMenuSys.pushMenu === 'function') {
+                                    pfdMenuSys.clear();
+                                    pfdMenuSys.pushMenu('root');
+                                }
+                            }
+                        } catch (e) {}
+                        failureRuntime.applyingBusGuard = true;
+                        try {
+                            const pfdMod = window.g1000nxipfd || {};
+                            const engPageVal = (pfdMod.EISPageTypes && pfdMod.EISPageTypes.Engine !== undefined) ? pfdMod.EISPageTypes.Engine : 0;
+                            pub.pub('eis_page_select', engPageVal, false, true);
+                            pub.pub('mfd_power_on', true, false, true);
+                            pub.pub('vc_screen_state', { current: Sc.ON || 3, previous: Sc.REVERSIONARY || 4 }, false, true);
+                        } catch (e) {}
+                        failureRuntime.applyingBusGuard = false;
+                        try {
+                            if (pfdInst && pfdInst.eisXmlLogicHost && typeof pfdInst.eisXmlLogicHost.setIsPaused === 'function') {
+                                pfdInst.eisXmlLogicHost.setIsPaused(true);
+                            }
+                            if (pfdEis && pfdEis.classList) pfdEis.classList.add('hidden');
+                            if (pfdTemp && pfdTemp.classList) pfdTemp.classList.remove('reversionary');
+                            if (pfdInset && pfdInset.classList) pfdInset.classList.remove('reversionary');
+                        } catch (e) {}
+                        if (typeof setTimeout === 'function') {
+                            failureRuntime.pfdRevSyncTimer = setTimeout(function () {
+                                failureRuntime.pfdRevSyncTimer = null;
+                                if (failureRuntime.pfdReversionaryActive || !isMfdPhysicallyPowered(computeEffectiveAvionicsFailureState())) return;
+                                try {
+                                    const eisNow = document.querySelector('.eis');
+                                    const tempNow = document.querySelector('.bip-temp-box');
+                                    const insetNow = document.querySelector('.map-inset');
+                                    if (eisNow && eisNow.classList) eisNow.classList.add('hidden');
+                                    if (tempNow && tempNow.classList) tempNow.classList.remove('reversionary');
+                                    if (insetNow && insetNow.classList) insetNow.classList.remove('reversionary');
+                                } catch (e) {}
+                            }, 1100);
+                        }
+                    }
                 }
             }
         }
 
-        // 6. Sync MapDataIntegrityModules (fixes single-GIA1 false NO GPS POSITION & GMU1 heading-only loss)
-        syncMapDataIntegrityModules(eff);
-
-        if (typeof document === 'undefined' || !document.body || typeof document.querySelector !== 'function') return;
-
-        // 7. DOM Instrument Red Xs & Annunciations
-        if (document.body.classList) {
-            document.body.classList.toggle('wt-dr-amber-mode', eff.drMode);
-            document.body.classList.toggle('wt-cdi-needle-hidden', eff.cdiNeedleHidden);
+        // 6. Sync MapDataIntegrityModules ONLY when mod failures are active or recovering
+        if (runFailureBusAndDom) {
+            syncMapDataIntegrityModules(eff);
         }
 
-        // Airspeed, TAS, Altimeter, VSI, OAT
-        const asEl = document.querySelector('.airspeed');
-        if (asEl) {
-            asEl.classList.toggle('data-failed', eff.iasInvalid);
-            setOrRemoveOverlay(asEl, 'wt-tas-fail-box', 'wt-redx-box', '', eff.tasInvalid && !eff.iasInvalid);
-        }
-        const altEl = document.querySelector('.altimeter');
-        if (altEl) altEl.classList.toggle('failed-instr', eff.altInvalid);
-        const vsiEl = document.querySelector('.vsi-container, .vsi');
-        if (vsiEl) vsiEl.classList.toggle('failed-instr', eff.altInvalid);
-        const oatEl = document.querySelector('.bip-temp-box');
-        if (oatEl) oatEl.classList.toggle('failed-instr', eff.oatInvalid);
-
-        // Heading-only Red X on HSI when GMU1 fails while Attitude stays valid
-        const hsiRose = document.querySelector('.hsi-rose-container');
-        if (hsiRose) hsiRose.classList.toggle('failed-instr', eff.hdgInvalid);
-        const hsiMap = document.querySelector('.hsi-map-container');
-        if (hsiMap) hsiMap.classList.toggle('failed-instr', eff.hdgInvalid);
-
-        // Granular NAV1 / NAV2 / COM1 / COM2 Red Xs & Stuck Mic TX badge
-        const qsa = typeof document.querySelectorAll === 'function' ? function (s) { return document.querySelectorAll(s); } : function () { return []; };
-        const navBoxes = qsa('.Nav1 .navcom-frequencyelement-container');
-        if (navBoxes.length >= 2) {
-            navBoxes[0].classList.toggle('failed-instr', eff.nav1Fail);
-            navBoxes[1].classList.toggle('failed-instr', eff.nav2Fail);
-        }
-        const comBoxes = qsa('.Com1 .navcom-frequencyelement-container');
-        if (comBoxes.length >= 2) {
-            comBoxes[0].classList.toggle('failed-instr', eff.com1Fail);
-            comBoxes[1].classList.toggle('failed-instr', eff.com2Fail);
-            setOrRemoveOverlay(comBoxes[0], 'wt-com1-ptt-badge', 'wt-ptt-stuck-badge', 'TX STUCK', eff.com1Ptt);
-            setOrRemoveOverlay(comBoxes[1], 'wt-com2-ptt-badge', 'wt-ptt-stuck-badge', 'TX STUCK', eff.com2Ptt);
-        }
-
-        // Bearing Pointers 1 & 2 granular source invalidation
-        const brg1El = document.querySelector('.left-brg-ptr-container');
-        if (brg1El) {
-            const b1Bad = (failureRuntime.brg1SourceType === 0 && ((failureRuntime.brg1SourceIndex === 1 && eff.nav1Fail) || (failureRuntime.brg1SourceIndex === 2 && eff.nav2Fail))) ||
-                          (failureRuntime.brg1SourceType === 1 && eff.noGpsPos);
-            brg1El.classList.toggle('failed-instr', b1Bad);
-        }
-        const brg2El = document.querySelector('.right-brg-ptr-container');
-        if (brg2El) {
-            const b2Bad = (failureRuntime.brg2SourceType === 0 && ((failureRuntime.brg2SourceIndex === 1 && eff.nav1Fail) || (failureRuntime.brg2SourceIndex === 2 && eff.nav2Fail))) ||
-                          (failureRuntime.brg2SourceType === 1 && eff.noGpsPos);
-            brg2El.classList.toggle('failed-instr', b2Bad);
-        }
-
-        // HSI GPS LOI / GPS INTEG OK / DR badge
-        const gpsMsgEl = document.querySelector('#HSI .hsi-gps-msg');
-        if (gpsMsgEl) {
-            if (eff.gpsLoi) {
-                gpsMsgEl.style.color = '#000000';
-                gpsMsgEl.style.backgroundColor = '#ffd800';
-                gpsMsgEl.textContent = 'GPS LOI';
-                gpsMsgEl.classList.remove('hidden');
-            } else if (showGpsIntegOk) {
-                gpsMsgEl.style.color = '#ffffff';
-                gpsMsgEl.style.backgroundColor = 'rgba(0, 0, 0, 0.82)';
-                gpsMsgEl.textContent = 'GPS INTEG OK';
-                gpsMsgEl.classList.remove('hidden');
-            } else {
-                gpsMsgEl.classList.add('hidden');
+        if (typeof document === 'undefined' || !document.body || typeof document.querySelector !== 'function') {
+            if (!hasModLruOrExtraFail && failureRuntime.hasEverAppliedFailure && !showGpsIntegOk) {
+                failureRuntime.hasEverAppliedFailure = false;
             }
+            return;
         }
 
-        const hsiRoot = document.getElementById('HSI');
-        setOrRemoveOverlay(hsiRoot, 'wt-hsi-dr-badge', '', 'DR', eff.drMode);
+        // 7. DOM Instrument Red Xs & Annunciations (ONLY when mod failures are active or recovering)
+        if (runFailureBusAndDom) {
+            if (document.body.classList) {
+                document.body.classList.toggle('wt-dr-amber-mode', eff.drMode);
+                document.body.classList.toggle('wt-cdi-needle-hidden', eff.cdiNeedleHidden);
+            }
 
-        // Map own-ship DR overlay on PFD Inset Map & MFD Nav Map
-        const mapEls = qsa('.nav-map-container, .pfd-insetmap-container, #Map');
-        for (let i = 0; i < mapEls.length; i++) {
-            setOrRemoveOverlay(mapEls[i], 'wt-map-dr-badge-' + i, 'wt-map-dr-badge', 'DR', eff.drMode);
+            // Airspeed, TAS, Altimeter, VSI, OAT
+            const asEl = document.querySelector('.airspeed');
+            if (asEl) {
+                asEl.classList.toggle('data-failed', eff.iasInvalid);
+                setOrRemoveOverlay(asEl, 'wt-tas-fail-box', 'wt-redx-box', '', eff.tasInvalid && !eff.iasInvalid);
+            }
+            const altEl = document.querySelector('.altimeter');
+            if (altEl) altEl.classList.toggle('failed-instr', eff.altInvalid);
+            const vsiEl = document.querySelector('.vsi-container, .vsi');
+            if (vsiEl) vsiEl.classList.toggle('failed-instr', eff.altInvalid);
+            const oatEl = document.querySelector('.bip-temp-box');
+            if (oatEl) oatEl.classList.toggle('failed-instr', eff.oatInvalid);
+
+            // Heading-only Red X on HSI when GMU1 fails while Attitude stays valid
+            const hsiRose = document.querySelector('.hsi-rose-container');
+            if (hsiRose) hsiRose.classList.toggle('failed-instr', eff.hdgInvalid);
+            const hsiMap = document.querySelector('.hsi-map-container');
+            if (hsiMap) hsiMap.classList.toggle('failed-instr', eff.hdgInvalid);
+
+            // Granular NAV1 / NAV2 / COM1 / COM2 Red Xs & Stuck Mic TX badge
+            const qsa = typeof document.querySelectorAll === 'function' ? function (s) { return document.querySelectorAll(s); } : function () { return []; };
+            const navBoxes = qsa('.Nav1 .navcom-frequencyelement-container');
+            if (navBoxes.length >= 2) {
+                navBoxes[0].classList.toggle('failed-instr', eff.nav1Fail);
+                navBoxes[1].classList.toggle('failed-instr', eff.nav2Fail);
+            }
+            const comBoxes = qsa('.Com1 .navcom-frequencyelement-container');
+            if (comBoxes.length >= 2) {
+                comBoxes[0].classList.toggle('failed-instr', eff.com1Fail);
+                comBoxes[1].classList.toggle('failed-instr', eff.com2Fail);
+                setOrRemoveOverlay(comBoxes[0], 'wt-com1-ptt-badge', 'wt-ptt-stuck-badge', 'TX STUCK', eff.com1Ptt);
+                setOrRemoveOverlay(comBoxes[1], 'wt-com2-ptt-badge', 'wt-ptt-stuck-badge', 'TX STUCK', eff.com2Ptt);
+            }
+
+            // Bearing Pointers 1 & 2 granular source invalidation
+            const brg1El = document.querySelector('.left-brg-ptr-container');
+            if (brg1El) {
+                const b1Bad = (failureRuntime.brg1SourceType === 0 && ((failureRuntime.brg1SourceIndex === 1 && eff.nav1Fail) || (failureRuntime.brg1SourceIndex === 2 && eff.nav2Fail))) ||
+                              (failureRuntime.brg1SourceType === 1 && eff.noGpsPos);
+                brg1El.classList.toggle('failed-instr', b1Bad);
+            }
+            const brg2El = document.querySelector('.right-brg-ptr-container');
+            if (brg2El) {
+                const b2Bad = (failureRuntime.brg2SourceType === 0 && ((failureRuntime.brg2SourceIndex === 1 && eff.nav1Fail) || (failureRuntime.brg2SourceIndex === 2 && eff.nav2Fail))) ||
+                              (failureRuntime.brg2SourceType === 1 && eff.noGpsPos);
+                brg2El.classList.toggle('failed-instr', b2Bad);
+            }
+
+            // HSI GPS LOI / GPS INTEG OK / DR badge
+            const gpsMsgEl = document.querySelector('#HSI .hsi-gps-msg');
+            if (gpsMsgEl) {
+                if (eff.gpsLoi) {
+                    gpsMsgEl.style.color = '#000000';
+                    gpsMsgEl.style.backgroundColor = '#ffd800';
+                    gpsMsgEl.textContent = 'GPS LOI';
+                    gpsMsgEl.classList.remove('hidden');
+                } else if (showGpsIntegOk) {
+                    gpsMsgEl.style.color = '#ffffff';
+                    gpsMsgEl.style.backgroundColor = 'rgba(0, 0, 0, 0.82)';
+                    gpsMsgEl.textContent = 'GPS INTEG OK';
+                    gpsMsgEl.classList.remove('hidden');
+                } else {
+                    gpsMsgEl.classList.add('hidden');
+                }
+            }
+
+            const hsiRoot = document.getElementById('HSI');
+            setOrRemoveOverlay(hsiRoot, 'wt-hsi-dr-badge', '', 'DR', eff.drMode);
+
+            // Map own-ship DR overlay on PFD Inset Map & MFD Nav Map
+            const rawMapEls = qsa('.mfd-navmap, .pfd-insetmap, .map-inset, .nav-map-container, .pfd-insetmap-container, #Map');
+            const mapEls = [];
+            for (let i = 0; i < rawMapEls.length; i++) {
+                const cand = rawMapEls[i];
+                let isChildOfMatched = false;
+                for (let j = 0; j < rawMapEls.length; j++) {
+                    if (i !== j && rawMapEls[j] && typeof rawMapEls[j].contains === 'function' && rawMapEls[j].contains(cand)) {
+                        isChildOfMatched = true;
+                        break;
+                    }
+                }
+                if (!isChildOfMatched) mapEls.push(cand);
+            }
+            for (let i = 0; i < mapEls.length; i++) {
+                setOrRemoveOverlay(mapEls[i], 'wt-map-dr-badge-' + i, 'wt-map-dr-badge', 'DR', eff.drMode);
+            }
+            if (!eff.drMode) {
+                const leftoverDr = qsa('.wt-map-dr-badge');
+                for (let i = 0; i < leftoverDr.length; i++) {
+                    if (leftoverDr[i] && leftoverDr[i].parentNode) leftoverDr[i].parentNode.removeChild(leftoverDr[i]);
+                }
+            }
+
+            // Attitude TAWS N/A or TAWS FAIL banner (Fig. 5-85, p. 237)
+            const attRoot = document.querySelector('.attitude-container.Horizon');
+            const tawsText = eff.tawsFail ? 'TAWS FAIL' : (eff.gpsBothFail ? 'TAWS N/A' : '');
+            setOrRemoveOverlay(attRoot, 'wt-taws-banner', '', tawsText, Boolean(tawsText) && !eff.attInvalid && !eff.attAligning);
+
+            // GMA1 Audio Panel Fail-Safe banner
+            setOrRemoveOverlay(document.body, 'wt-gma1-banner', '', 'AUDIO FAIL-SAFE: COM1 ONLY', eff.gma1Fail && (failureRuntime.isPfd || eff.mfdReversionary));
+
+            // Transponder XPDR FAIL Red X (Table 1-1, p. 12)
+            const xpdrEl = document.querySelector('.xpdr-container');
+            setOrRemoveOverlay(xpdrEl, 'wt-xpdr-fail-box', 'wt-redx-box', 'XPDR FAIL', eff.gtx1Fail);
+
+            // Vertical Deviation (GS / GP) Red X
+            const vdevEl = document.querySelector('.verticaldev-box, .vertical-deviation, .vdev-box, [class*="vertical-deviation"]');
+            const vdevFailLabel = eff.gsInhibited ? 'G/S' : (eff.gpInhibited ? 'GP' : '');
+            setOrRemoveOverlay(vdevEl, 'wt-vdev-fail-box', 'wt-redx-box', vdevFailLabel, Boolean(vdevFailLabel));
+
+            // AFCS Status Box Alert (white-on-red for AFCS/PFT/PTCH/ROLL; black-on-amber for PTRM — Table 7-6, p. 369)
+            const fmaApBox = document.getElementById('CenterBarBottomMiddle');
+            const afcsBadgeClass = eff.afcsAlertBadge === 'PTRM' ? 'wt-afcs-caution' : '';
+            setOrRemoveOverlay(fmaApBox, 'wt-afcs-fail-badge', afcsBadgeClass, eff.afcsAlertBadge, Boolean(eff.afcsAlertBadge));
+
+            // GEA1 Engine Indication System (EIS) Red X Overlays (aircraft-neutral labels)
+            const eisEl = document.querySelector('.eis');
+            const eisFailHtml =
+                '<div class="wt-eis-fail-cell"><span>ENG / POWER</span><span>----</span></div>' +
+                '<div class="wt-eis-fail-cell"><span>FFLOW / OIL</span><span>---</span></div>' +
+                '<div class="wt-eis-fail-cell"><span>EGT / CHT</span><span>---</span></div>' +
+                '<div class="wt-eis-fail-cell"><span>FUEL QTY</span><span>---</span></div>' +
+                '<div class="wt-eis-fail-cell"><span>ELECTRICAL</span><span>---</span></div>';
+            setOrRemoveOverlay(eisEl, 'wt-eis-fail-overlay', '', eisFailHtml, eff.gea1Fail);
+
+            // GDU1 / GDU2 Display Blanking
+            const thisDisplayBlanked = (failureRuntime.isPfd && eff.pfdBlanked) || (failureRuntime.isMfd && eff.mfdBlanked);
+            setOrRemoveOverlay(document.body, 'wt-gdu-poweroff-overlay', '', '', thisDisplayBlanked);
         }
 
-        // Attitude TAWS N/A or TAWS FAIL banner (Fig. 5-85, p. 237)
-        const attRoot = document.querySelector('.attitude-container.Horizon');
-        const tawsText = eff.tawsFail ? 'TAWS FAIL' : (eff.gpsBothFail ? 'TAWS N/A' : '');
-        setOrRemoveOverlay(attRoot, 'wt-taws-banner', '', tawsText, Boolean(tawsText) && !eff.attInvalid && !eff.attAligning);
+        // Native MFD Reversionary Flight Display (only latch lastStateSig if MFD reversionary sync succeeded)
+        const mfdRevSynced = syncMfdNativeReversionaryMode(eff);
+        if (mfdRevSynced === false) {
+            failureRuntime.lastStateSig = '';
+        }
 
-        // GMA1 Audio Panel Fail-Safe banner
-        setOrRemoveOverlay(document.body, 'wt-gma1-banner', '', 'AUDIO FAIL-SAFE: COM1 ONLY', eff.gma1Fail && (failureRuntime.isPfd || eff.mfdReversionary));
+        // Clear hasEverAppliedFailure once mod failure recovery (including 5s GPS INTEG OK window) has completed
+        if (!hasModLruOrExtraFail && failureRuntime.hasEverAppliedFailure && !showGpsIntegOk) {
+            failureRuntime.hasEverAppliedFailure = false;
+        }
+    }
 
-        // Transponder XPDR FAIL Red X (Table 1-1, p. 12)
-        const xpdrEl = document.querySelector('.xpdr-container');
-        setOrRemoveOverlay(xpdrEl, 'wt-xpdr-fail-box', 'wt-redx-box', 'XPDR FAIL', eff.gtx1Fail);
-
-        // Vertical Deviation (GS / GP) Red X
-        const vdevEl = document.querySelector('.vertical-deviation, .vdev-box, [class*="vertical-deviation"]');
-        const vdevFailLabel = eff.gsInhibited ? 'G/S' : (eff.gpInhibited ? 'GP' : '');
-        setOrRemoveOverlay(vdevEl, 'wt-vdev-fail-box', 'wt-redx-box', vdevFailLabel, Boolean(vdevFailLabel));
-
-        // AFCS Status Box Red Alert (PTCH, ROLL, PTRM, AFCS, PFT — Table 7-6, p. 369)
-        const fmaApBox = document.getElementById('CenterBarBottomMiddle');
-        setOrRemoveOverlay(fmaApBox, 'wt-afcs-fail-badge', '', eff.afcsAlertBadge, Boolean(eff.afcsAlertBadge));
-
-        // GEA1 Engine Indication System (EIS) Red X Overlays
-        const eisEl = document.querySelector('.eis');
-        const eisFailHtml =
-            '<div class="wt-eis-fail-cell"><span>RPM</span><span>----</span></div>' +
-            '<div class="wt-eis-fail-cell"><span>FFLOW / OIL</span><span>---</span></div>' +
-            '<div class="wt-eis-fail-cell"><span>EGT / CHT</span><span>---</span></div>' +
-            '<div class="wt-eis-fail-cell"><span>FUEL QTY</span><span>---</span></div>' +
-            '<div class="wt-eis-fail-cell"><span>VAC / ELEC</span><span>---</span></div>';
-        setOrRemoveOverlay(eisEl, 'wt-eis-fail-overlay', '', eisFailHtml, eff.gea1Fail);
-
-        // GDU1 / GDU2 Display Blanking & Native MFD Reversionary Flight Display
-        const thisDisplayBlanked = (failureRuntime.isPfd && eff.pfdBlanked) || (failureRuntime.isMfd && eff.mfdBlanked);
-        setOrRemoveOverlay(document.body, 'wt-gdu-poweroff-overlay', '', '', thisDisplayBlanked);
-        syncMfdNativeReversionaryMode(eff);
+    function onFailureEngineMenuSystemInitialized(menuSys) {
+        try {
+            if (menuSys && failureRuntime.binder && !failureRuntime.binder.menuSystem) {
+                failureRuntime.binder.menuSystem = menuSys;
+            }
+            if (failureRuntime.isMfd) {
+                const eff = computeEffectiveAvionicsFailureState();
+                if (failureRuntime.mfdRevPendingUntilMenuInit || eff.mfdReversionary) {
+                    failureRuntime.mfdRevPendingUntilMenuInit = false;
+                    failureRuntime.lastStateSig = '';
+                    applyAvionicsFailureStateToDisplay(eff);
+                }
+            }
+        } catch (e) {}
     }
 
     function installAvionicsFailureSystem(binder) {
@@ -10421,15 +13752,19 @@
                     try {
                         if (topic === 'ias' || topic === 'ias_1') {
                             failureRuntime.rawIasKts = Number(data) || 0;
+                        } else if (topic === 'tas' || topic === 'tas_1' || topic === 'indicated_tas_1' || topic === 'adc_tas_1') {
+                            failureRuntime.rawTasKts = Number(data) || 0;
                         } else if (topic === 'indicated_alt' || topic === 'indicated_alt_1') {
                             failureRuntime.rawIndAltFt = Number(data) || 0;
-                        } else if (topic === 'pressure_alt') {
+                        } else if (topic === 'pressure_alt' || topic === 'pressure_alt_1') {
                             failureRuntime.rawPressAltFt = Number(data) || 0;
                         }
                         if (failureRuntime.pitotLocked || failureRuntime.staticLocked) {
                             if (failureRuntime.staticLocked && (topic === 'indicated_alt' || topic === 'indicated_alt_1' || topic === 'adc_indicated_alt_1')) {
                                 data = failureRuntime.staticLockIndAltFt;
-                            } else if (failureRuntime.staticLocked && (topic === 'vertical_speed' || topic === 'adc_vertical_speed_1')) {
+                            } else if (failureRuntime.staticLocked && (topic === 'pressure_alt' || topic === 'pressure_alt_1' || topic === 'adc_pressure_alt_1')) {
+                                data = failureRuntime.staticLockPressAltFt;
+                            } else if (failureRuntime.staticLocked && (topic === 'vertical_speed' || topic === 'vertical_speed_1' || topic === 'adc_vertical_speed_1')) {
                                 data = 0;
                             } else if (topic === 'ias' || topic === 'ias_1' || topic === 'adc_ias_1') {
                                 data = computePitotStaticIas(
@@ -10441,6 +13776,22 @@
                                     failureRuntime.staticLocked,
                                     failureRuntime.staticLockPressAltFt
                                 );
+                            } else if (topic === 'tas' || topic === 'tas_1' || topic === 'indicated_tas_1' || topic === 'adc_tas_1') {
+                                const blockedIas = computePitotStaticIas(
+                                    failureRuntime.rawIasKts,
+                                    failureRuntime.rawPressAltFt || failureRuntime.rawIndAltFt,
+                                    failureRuntime.pitotLocked,
+                                    failureRuntime.pitotLockIasKts,
+                                    failureRuntime.pitotLockPressAltFt,
+                                    failureRuntime.staticLocked,
+                                    failureRuntime.staticLockPressAltFt
+                                );
+                                const sensedPressAlt = failureRuntime.staticLocked
+                                    ? failureRuntime.staticLockPressAltFt
+                                    : (failureRuntime.rawPressAltFt || failureRuntime.rawIndAltFt);
+                                const hClamp = Math.max(-2000, Math.min(60000, Number(sensedPressAlt) || 0));
+                                const sigma = Math.pow(Math.max(0.05, 1.0 - 6.8755856e-6 * hClamp), 4.2558797);
+                                data = Math.max(0, Math.min(550, blockedIas / Math.sqrt(sigma)));
                             }
                         }
                     } catch (e) {}
@@ -10450,6 +13801,12 @@
 
             if (bus && typeof bus.getSubscriber === 'function') {
                 const sub = bus.getSubscriber();
+                try {
+                    sub.on('mfd_power_on').handle(function (isPowered) {
+                        if (failureRuntime.applyingBusGuard) return;
+                        failureRuntime.realMfdPowerOn = Boolean(isPowered);
+                    });
+                } catch (e) {}
                 try {
                     sub.on('cdi_select').handle(function (src) {
                         if (src) {
@@ -10482,9 +13839,19 @@
 
                 // Guard against stock BasicAvionicsSystem initialization timers overwriting active failures
                 // AND observe native aircraft GIA1/GIA2 state transitions (circuit breakers / electrical failures)
-                const guardTopics = ['adc_state', 'ahrs_state', 'avionicscomputer_state_1', 'avionicscomputer_state_2', 'engineairframe_state', 'transponder_state'];
+                const guardTopicKeys = {
+                    'adc_state': ['adc', 'adc1'],
+                    'adc_state_1': ['adc1'],
+                    'ahrs_state': ['ahrs'],
+                    'magnetometer_state': ['mag'],
+                    'avionicscomputer_state_1': ['gia1'],
+                    'avionicscomputer_state_2': ['gia2'],
+                    'engineairframe_state': ['gea1'],
+                    'transponder_state': ['xpdr']
+                };
+                const guardTopics = Object.keys(guardTopicKeys);
                 for (let g = 0; g < guardTopics.length; g++) {
-                    (function (tName) {
+                    (function (tName, stateKeys) {
                         try {
                             sub.on(tName).handle(function (st) {
                                 if (failureRuntime.applyingBusGuard || !st) return;
@@ -10493,15 +13860,30 @@
                                 } else if (tName === 'avionicscomputer_state_2') {
                                     failureRuntime.extGia2State = st.current || 'On';
                                 }
+                                // Post-GMU1 recovery guard: prevent stock AHRSSystem from dropping healthy Attitude into 45s align
+                                if (tName === 'ahrs_state' && st.current === 'Initializing' && Date.now() < failureRuntime.gmu1RecoveryGuardUntilMs) {
+                                    const recEff = computeEffectiveAvionicsFailureState();
+                                    if (!recEff.grs1Fail && !recEff.attInvalid && !recEff.attAligning) {
+                                        failureRuntime.lastBusStates.ahrs = 'Initializing';
+                                        const p = failureRuntime.bus && typeof failureRuntime.bus.getPublisher === 'function' ? failureRuntime.bus.getPublisher() : null;
+                                        if (p) {
+                                            pubSystemStateIfChanged(p, 'ahrs', 'ahrs_state', 1, 'On');
+                                        }
+                                        return;
+                                    }
+                                }
                                 if (st.current === 'Off') return;
                                 const eff = computeEffectiveAvionicsFailureState();
-                                if (eff.rawLruMask !== 0 || eff.rawExtraMask !== 0) {
+                                if (eff.hasModLruOrExtraFail) {
+                                    for (let k = 0; k < stateKeys.length; k++) {
+                                        failureRuntime.lastBusStates[stateKeys[k]] = st.current || 'On';
+                                    }
                                     failureRuntime.lastStateSig = '';
                                     applyAvionicsFailureStateToDisplay(eff);
                                 }
                             });
                         } catch (e) {}
-                    })(guardTopics[g]);
+                    })(guardTopics[g], guardTopicKeys[guardTopics[g]]);
                 }
             }
 
@@ -10516,7 +13898,7 @@
             if (typeof setInterval === 'function') {
                 setInterval(function () {
                     try {
-                        applyAvionicsFailureStateToDisplay(computeEffectiveAvionicsFailureState());
+                        applyAvionicsFailureStateToDisplay(computeEffectiveAvionicsFailureState({ _isPollTick: true }));
                         publishLiveReversionaryDomTelemetry();
                         pollInstructorStationFmsBridge();
                     } catch (e) {}
@@ -10524,8 +13906,11 @@
             }
             if (typeof setTimeout === 'function') {
                 setTimeout(function () {
-                    failureRuntime.lastStateSig = '';
-                    applyAvionicsFailureStateToDisplay(computeEffectiveAvionicsFailureState());
+                    const eff = computeEffectiveAvionicsFailureState();
+                    if (eff.hasModFailureOrOverride || failureRuntime.hasEverAppliedFailure) {
+                        failureRuntime.lastStateSig = '';
+                        applyAvionicsFailureStateToDisplay(eff);
+                    }
                 }, 1200);
             }
             applyAvionicsFailureStateToDisplay(computeEffectiveAvionicsFailureState());
@@ -10762,7 +14147,6 @@
     };
 
     if (shouldInstallG1000Enhancements) {
-        installAltOuterKnobApproachSnap();
         patchMapDataIntegrityForFailures();
     }
 
@@ -10798,6 +14182,8 @@
     function formatComFacilityLabel(idx) {
         try {
             if (typeof SimVar === 'undefined') return '';
+            const comStatus = Number(SimVar.GetSimVarValue('COM STATUS:' + idx, 'Enum') || 0);
+            if (!isNaN(comStatus) && comStatus > 0) return '';
             const freqMHz = Number(SimVar.GetSimVarValue('COM ACTIVE FREQUENCY:' + idx, 'MHz') || 0);
             const rawIdent = String(SimVar.GetSimVarValue('COM ACTIVE FREQ IDENT:' + idx, 'string') || '').trim();
             const rawType = String(SimVar.GetSimVarValue('COM ACTIVE FREQ TYPE:' + idx, 'string') || '').trim();
@@ -10807,17 +14193,27 @@
             const tyRaw = isJunk(rawType) ? '' : rawType.toUpperCase();
             const ty = COM_TYPE_DISPLAY_MAP[tyRaw] || tyRaw;
             const nm = isJunk(rawName) ? '' : rawName.toUpperCase();
-            if (id && ty) {
-                return (id + ' ' + ty).substr(0, 22);
-            }
+            const mergeLabel = function (base, typeStr, maxBaseLen) {
+                const b = base ? base.trim() : '';
+                const t = typeStr ? typeStr.trim() : '';
+                if (!b && !t) return '';
+                if (!b) return t.substr(0, 22);
+                if (!t) return b.substr(0, 22);
+                // Deduplicate labels like "ATIS" + "ATIS" or "PAINE TOWER" + "TOWER"
+                if (b === t || b.endsWith(' ' + t) || (tyRaw && (b === tyRaw || b.endsWith(' ' + tyRaw)))) {
+                    return b.substr(0, 22);
+                }
+                const prefix = maxBaseLen ? b.substr(0, maxBaseLen).trim() : b;
+                return (prefix + ' ' + t).substr(0, 22);
+            };
             if (id) {
-                return id.substr(0, 22);
-            }
-            if (nm && ty) {
-                return (nm.substr(0, 12) + ' ' + ty).substr(0, 22);
+                return mergeLabel(id, ty, 0);
             }
             if (nm) {
-                return nm.substr(0, 22);
+                return mergeLabel(nm, ty, 12);
+            }
+            if (ty) {
+                return ty.substr(0, 22);
             }
             if (Math.abs(freqMHz - 121.5) < 0.002) {
                 return 'EMERGENCY';
@@ -10932,14 +14328,25 @@
             let activeRowFailed = false;
             for (let i = 0; i < 2; i++) {
                 const row = rows[i];
-                const isTx = (i === 0) ? tx1 : tx2;
+                const comIdx = i + 1;
+                let comInvalid = false;
+                try {
+                    if (typeof SimVar !== 'undefined') {
+                        const st = Number(SimVar.GetSimVarValue('COM STATUS:' + comIdx, 'Enum') || 0);
+                        if (!isNaN(st) && st > 0) {
+                            comInvalid = true;
+                        }
+                    }
+                } catch (e) {}
+                const rowFailed = comInvalid || Boolean(row.classList && row.classList.contains('failed-instr'));
+                const isTx = ((i === 0) ? tx1 : tx2) && !rowFailed;
                 const actEl = row.querySelector ? row.querySelector('.navcom-freqactive') : null;
                 if (actEl && actEl.classList) {
                     actEl.classList.toggle('wt-com-tx-active', isTx);
                 }
                 if (isTx && activeTxIdx === 0) {
-                    activeTxIdx = i + 1;
-                    activeRowFailed = Boolean(row.classList && row.classList.contains('failed-instr'));
+                    activeTxIdx = comIdx;
+                    activeRowFailed = rowFailed;
                 }
             }
 
@@ -10948,15 +14355,16 @@
                 rightBox.querySelector && rightBox.querySelector('[class*="com-ident"]:not(.navcom-ident):not(#wt-com-id-box), [class*="com-name"]:not(#wt-com-id-box), [class*="freq-name"]:not(#wt-com-id-box)')
             );
 
-            // On MFD, show the separate drop-down box on Reversionary mode & Map pages (NavMapPage / TrafficPage / WeatherRadarPage)
-            // so it never overlaps top-right GroupBoxes on full-height MFD pages (FPL, Aux GPS/System Status, System Setup, WPT, NRST).
+            // On MFD, show the separate drop-down box on Reversionary mode & NavMap/WeatherRadar pages,
+            // hiding it on TrafficPage (overlaps .mfd-trafficmap .map-indicator-group-top-right) and full-height MFD pages
+            // (FPL, Aux GPS/System Status, System Setup, WPT, NRST).
             // On PFD, always show it directly below #NavComBox #Right (above the altimeter tape).
             let allowSeparateBox = !hasNativeCustomComIdent;
             if (allowSeparateBox && isMfdContext && !failureRuntime.mfdReversionaryActive) {
                 const curPageKey = (submenuViewService && submenuViewService.openPageKey && typeof submenuViewService.openPageKey.get === 'function')
                     ? String(submenuViewService.openPageKey.get() || '')
                     : 'NavMapPage';
-                if (curPageKey && curPageKey !== 'NavMapPage' && curPageKey !== 'TrafficPage' && curPageKey !== 'WeatherRadarPage') {
+                if (curPageKey && curPageKey !== 'NavMapPage' && curPageKey !== 'WeatherRadarPage') {
                     allowSeparateBox = false;
                 }
             }
@@ -11042,7 +14450,7 @@
             const title = String(SimVar.GetSimVarValue('TITLE', 'string') || '');
             const model = String(SimVar.GetSimVarValue('ATC MODEL', 'string') || '');
             const combined = title + ' ' + model;
-            if (!(/\bBE58\b|\bG58\b|BARON\s*G?58/i.test(combined))) return false;
+            if (!(/(?:^|[^A-Z0-9])(?:BE58|G58)(?:[^A-Z0-9]|$)|BARON\s*G?58/i.test(combined))) return false;
             const engCnt = Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number') || 0);
             if (engCnt > 0 && engCnt !== 2) return false;
             return true;
@@ -11139,6 +14547,8 @@
         ].join('\n');
 
         const totalFfExpr = '<Add><Simvar name="ENG FUEL FLOW GPH:1" unit="gallons per hour"/><Simvar name="ENG FUEL FLOW GPH:2" unit="gallons per hour"/></Add>';
+        const galRemExpr = '<Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>';
+        const fuelValidCond = '<And><Greater>' + totalFfExpr + '<Constant>0.2</Constant></Greater><Greater>' + galRemExpr + '<Constant>0</Constant></Greater></And>';
         const sysXml = [
             '<SystemPage>',
             manGaugeXml,
@@ -11149,10 +14559,10 @@
             '<Text><Left><ToFixed precision="1"><Simvar name="FUEL LEFT QUANTITY" unit="gallons"/></ToFixed></Left><Center>FUEL GAL</Center><Right><ToFixed precision="1"><Simvar name="FUEL RIGHT QUANTITY" unit="gallons"/></ToFixed></Right></Text>',
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Fuel Calc</Center><Right>-----</Right></Text>',
             '<Text><Left>FFlow GPH</Left><Right><ToFixed precision="1">' + totalFfExpr + '</ToFixed></Right></Text>',
-            '<Text><Left>Gal Rem</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/></ToFixed></Right></Text>',
+            '<Text><Left>Gal Rem</Left><Right><ToFixed precision="1">' + galRemExpr + '</ToFixed></Right></Text>',
             '<Text><Left>Gal Used</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/></ToFixed></Right></Text>',
-            '<Text><Left>Endur</Left><Right><If><Condition><Greater>' + totalFfExpr + '<Constant>0.2</Constant></Greater></Condition><Then><Add><ToFixed precision="1"><Divide><Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>' + totalFfExpr + '</Divide></ToFixed><Constant>h</Constant></Add></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
-            '<Text><Left>Range NM</Left><Right><If><Condition><Greater>' + totalFfExpr + '<Constant>0.2</Constant></Greater></Condition><Then><ToFixed precision="0"><Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide><Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>' + totalFfExpr + '</Divide></Multiply></ToFixed></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
+            '<Text><Left>Endur</Left><Right><If><Condition>' + fuelValidCond + '</Condition><Then><Add><ToFixed precision="1"><Divide>' + galRemExpr + totalFfExpr + '</Divide></ToFixed><Constant>h</Constant></Add></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
+            '<Text><Left>Range NM</Left><Right><If><Condition>' + fuelValidCond + '</Condition><Then><ToFixed precision="0"><Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + galRemExpr + totalFfExpr + '</Divide></Multiply></ToFixed></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Electrical</Center><Right>-----</Right></Text>',
             '<Text><Left><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/></ToFixed></Left><Center>ALT LOAD</Center><Right><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/></ToFixed></Right></Text>',
             '<Text><Left><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/></ToFixed></Left><Center>VOLTS</Center><Right><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/></ToFixed></Right></Text>',
@@ -11211,32 +14621,6 @@
         }
     }
 
-    function patchBaronG58FuelRemMenuPresets(menuSystem) {
-        if (!baronG58EisPatched || !menuSystem || typeof menuSystem.getMenu !== 'function') return;
-        try {
-            const fuelMenu = menuSystem.getMenu('fuel-rem-menu');
-            if (!fuelMenu || !fuelMenu.publisher || typeof fuelMenu.publisher.publishEvent !== 'function') return;
-            const pub = fuelMenu.publisher;
-            const setPreset = function (idx, gallons) {
-                const label = String(gallons) + ' GAL';
-                const handler = function () { pub.publishEvent('fuel_adjustment', { direction: 'set', amount: gallons }); };
-                if (typeof fuelMenu.removeItem === 'function' && typeof fuelMenu.addItem === 'function') {
-                    fuelMenu.removeItem(idx);
-                    fuelMenu.addItem(idx, label, handler);
-                } else {
-                    const item = typeof fuelMenu.getItem === 'function' ? fuelMenu.getItem(idx) : null;
-                    if (item) {
-                        if (item.label && typeof item.label.set === 'function') item.label.set(label);
-                        item.handler = handler;
-                    }
-                }
-            };
-            // Beechcraft Baron G58 usable fuel presets: 136 GAL (tabs) and 194 GAL (full usable)
-            setPreset(7, 136);
-            setPreset(8, 194);
-        } catch (e) {}
-    }
-
     // =========================================================================
     // 10b. Beechcraft Baron G58 Twin-Needle MAN / RPM Dials (Engine page)
     // =========================================================================
@@ -11260,12 +14644,11 @@
     const WTE_FFLOW_NUMERIC_IDS = { Piston_FuelFlow: true };
     // Fuel quantity: Garmin labels the scale "0" and ">75", clear of the L/R pointers.
     const WTE_FUEL_QTY_IDS = { Piston_FuelGauge: true };
-    // Fuel flow scale per the Garmin G58 graphic: 0-30 GPH with nine evenly spaced ticks between the
-    // end marks (every 3 GPH), no bar below the first tick, green to the ninth tick, red in the last
-    // segment. Applied only when the gauge's range is 0-30.
+    // Fuel flow scale per the Garmin G58 graphic & IO-550-C POH: 0-30 GPH with nine evenly spaced ticks
+    // (every 3 GPH), no bar below 3, green 3-27.4, red 27.4-30. Applied only when the gauge's range is 0-30.
     const WTE_BARON_FFLOW_SCALE = {
         min: 0, max: 30, graduation: 3,
-        zones: [{ color: 'green', begin: 3, end: 27 }, { color: 'red', begin: 27, end: 30 }]
+        zones: [{ color: 'green', begin: 3, end: 27.4 }, { color: 'red', begin: 27.4, end: 30 }]
     };
 
     // A constant stand-in for a CompositeLogicXMLElement (WT reads zone limits with getValueAsNumber).
@@ -11494,8 +14877,9 @@
 
         const colorFor = function (v) {
             // Clamp like the needle, so an overspeed past the scale end stays red (not white).
+            // Iterate in reverse to match painter's order (narrow red/yellow zones declared after a base zone win).
             const cv = Math.max(min, Math.min(max, v));
-            for (let i = 0; i < zones.length; i++) {
+            for (let i = zones.length - 1; i >= 0; i--) {
                 const z = zones[i];
                 if (cv >= z.begin && cv <= z.end) {
                     const c = String(z.color).toLowerCase();
@@ -11509,22 +14893,43 @@
             return decimals > 0 ? r.toFixed(decimals) : String(Math.round(r));
         };
 
-        let lastL = 0, lastR = 0, syncDeg = 0;
-        const updateSync = function () {
-            if (!syncGroup) return;
-            let target = 0;
-            if (lastL >= WTE_SYNC_MIN_RUNNING_RPM || lastR >= WTE_SYNC_MIN_RUNNING_RPM) {
-                // Left slower (L < R) -> negative -> tip deflects left, toward the slower prop.
-                target = (lastL - lastR) / WTE_SYNC_FULL_SCALE_RPM * WTE_SYNC_MAX_DEFLECTION_DEG;
-                if (target > WTE_SYNC_MAX_DEFLECTION_DEG) target = WTE_SYNC_MAX_DEFLECTION_DEG;
-                if (target < -WTE_SYNC_MAX_DEFLECTION_DEG) target = -WTE_SYNC_MAX_DEFLECTION_DEG;
+        let lastL = min, lastR = min, syncDeg = 0;
+        let hasL = false, hasR = false, syncInitialized = false;
+        let syncTimer = null;
+        const computeSyncTarget = function () {
+            if (lastL < WTE_SYNC_MIN_RUNNING_RPM && lastR < WTE_SYNC_MIN_RUNNING_RPM) return 0;
+            // Left slower (L < R) -> negative -> tip deflects left, toward the slower prop.
+            let target = (lastL - lastR) / WTE_SYNC_FULL_SCALE_RPM * WTE_SYNC_MAX_DEFLECTION_DEG;
+            if (target > WTE_SYNC_MAX_DEFLECTION_DEG) target = WTE_SYNC_MAX_DEFLECTION_DEG;
+            if (target < -WTE_SYNC_MAX_DEFLECTION_DEG) target = -WTE_SYNC_MAX_DEFLECTION_DEG;
+            return target;
+        };
+        const stepSync = function () {
+            syncTimer = null;
+            if (!syncGroup || !hasL || !hasR) return;
+            const target = computeSyncTarget();
+            if (!syncInitialized) {
+                syncInitialized = true;
+                syncDeg = target;
+            } else {
+                syncDeg += (target - syncDeg) * WTE_SYNC_SMOOTHING;
+                if (Math.abs(target - syncDeg) < 0.25) syncDeg = target;
             }
-            syncDeg += (target - syncDeg) * WTE_SYNC_SMOOTHING;
-            if (Math.abs(target - syncDeg) < 0.05) syncDeg = target;
             syncGroup.setAttribute('transform', 'rotate(' + syncDeg.toFixed(2) + ' ' + pivot.x + ' ' + pivot.y + ')');
+            if (Math.abs(target - syncDeg) >= 0.25 && typeof setTimeout === 'function' && root.isConnected !== false) {
+                syncTimer = setTimeout(stepSync, 50);
+            }
+        };
+        const updateSync = function () {
+            if (!syncGroup || !hasL || !hasR) return;
+            if (syncTimer !== null && typeof clearTimeout === 'function') {
+                clearTimeout(syncTimer);
+                syncTimer = null;
+            }
+            stepSync();
         };
         const setOne = function (needle, readout, az, v) {
-            if (typeof v !== 'number' || isNaN(v)) return;
+            if (typeof v !== 'number' || !isFinite(v)) return;
             needle.setAttribute('transform', 'rotate(' + az.toFixed(2) + ' ' + cx + ' ' + cy + ')');
             const txt = fmt(v);
             if (readout.textContent !== txt) readout.textContent = txt;
@@ -11532,16 +14937,28 @@
         };
 
         const api = {
-            setLeft: function (v) { lastL = v; setOne(needleL, readL, azLeft(v), v); updateSync(); },
-            setRight: function (v) { lastR = v; setOne(needleR, readR, azRight(v), v); updateSync(); },
+            setLeft: function (v) {
+                if (typeof v !== 'number' || !isFinite(v)) return;
+                lastL = v;
+                hasL = true;
+                setOne(needleL, readL, azLeft(v), v);
+                updateSync();
+            },
+            setRight: function (v) {
+                if (typeof v !== 'number' || !isFinite(v)) return;
+                lastR = v;
+                hasR = true;
+                setOne(needleR, readR, azRight(v), v);
+                updateSync();
+            },
             setAlert: function (on) {
                 const anim = on ? 'AlertBlink 1s infinite' : '';
                 readL.style.animation = anim;
                 readR.style.animation = anim;
             }
         };
-        api.setLeft(min);
-        api.setRight(min);
+        setOne(needleL, readL, azLeft(min), min);
+        setOne(needleR, readR, azRight(min), min);
         return api;
     }
 
@@ -11647,11 +15064,20 @@
         title.textContent = 'GPH';
         const readL = wteSvg('text', { x: 3, y: 13, fill: 'white', 'font-size': 17, 'text-anchor': 'start' }, svg);
         const readR = wteSvg('text', { x: 139, y: 13, fill: 'white', 'font-size': 17, 'text-anchor': 'end' }, svg);
-        const fmt = function (v) { return (typeof v === 'number' && !isNaN(v)) ? Math.max(0, v).toFixed(1) : ''; };
-        const l = logicHost.addLogicAsNumber(cfg.value1, function (v) { readL.textContent = fmt(v); }, 1);
-        const r = logicHost.addLogicAsNumber(cfg.value2, function (v) { readR.textContent = fmt(v); }, 1);
-        readL.textContent = fmt(l);
-        readR.textContent = fmt(r);
+        const redline = WTE_BARON_FFLOW_SCALE.zones[1].begin;
+        const paint = function (el, v) {
+            if (typeof v === 'number' && isFinite(v)) {
+                el.textContent = Math.max(0, v).toFixed(1);
+                el.setAttribute('fill', v > redline ? 'red' : 'white');
+            } else {
+                el.textContent = '';
+                el.setAttribute('fill', 'white');
+            }
+        };
+        const l = logicHost.addLogicAsNumber(cfg.value1, function (v) { paint(readL, v); }, 1);
+        const r = logicHost.addLogicAsNumber(cfg.value2, function (v) { paint(readR, v); }, 1);
+        paint(readL, l);
+        paint(readR, r);
         gaugeEl.__wteFflowDone = true;
     }
 
@@ -11754,40 +15180,108 @@
         return null;
     }
 
+    // Resolves the DOM containers for Engine (0), Lean (1), and System (2) EIS pages.
+    // Supports explicit .XMLLeanDisplay/.XMLSystemDisplay classes as well as WT G1000 v1's
+    // unclassed sibling <div>s rendered inside the same parent wrapper as .XMLEngineDisplay.
+    function wteFindEisPageContainers(inst, eis) {
+        const engineEl = eis && eis.querySelector('.XMLEngineDisplay');
+        if (!engineEl) return null;
+        let leanEl = eis.querySelector('.XMLLeanDisplay');
+        let sysEl = eis.querySelector('.XMLSystemDisplay');
+        const gc = inst && inst.airframeOptions && inst.airframeOptions.gaugeConfig;
+        const parent = engineEl.parentElement;
+        if (parent && parent.children && gc) {
+            let engIdx = -1;
+            for (let i = 0; i < parent.children.length; i++) {
+                if (parent.children[i] === engineEl) { engIdx = i; break; }
+            }
+            if (engIdx >= 0) {
+                let nextIdx = engIdx + 1;
+                if (gc.leanPage) {
+                    if (!leanEl && parent.children[nextIdx]) leanEl = parent.children[nextIdx];
+                    nextIdx++;
+                }
+                if (gc.systemPage) {
+                    if (!sysEl && parent.children[nextIdx]) sysEl = parent.children[nextIdx];
+                }
+            }
+        }
+        return [engineEl, leanEl || null, sysEl || null];
+    }
+
     // The PFD bundle (g1000nxipfd) renders the same EIS but does not export
     // XMLGaugeColumn, so the column dispatch can't be installed there. Instead,
-    // let WT draw the stock gauges, then insert the twin dials on the Engine
-    // page and hide the stock MAN/RPM containers (kept in place, so WT's own
-    // references stay valid). Lean/System pages are not touched.
+    // let WT draw the stock gauges, then insert our custom dials across Engine,
+    // Lean, and System pages and hide the stock MAN/RPM containers (kept in place
+    // so WT's own references stay valid).
     function wteTrySwapTwinDialsInDom(inst, targets, fflowSpecs) {
         const host = wteFindLogicHost(inst);
         const eis = document.getElementsByClassName('eis')[0];
-        const page = eis && eis.querySelector('.XMLEngineDisplay');
-        if (!host || !page) return false;
+        const pageEls = wteFindEisPageContainers(inst, eis);
+        if (!host || !pageEls || !pageEls[0]) return false;
+
+        const findStock = function (pageEl, id) {
+            if (!pageEl || !id) return null;
+            const list = pageEl.querySelectorAll('.abstract_gauge_container.' + id);
+            for (let j = 0; j < list.length; j++) {
+                if (!list[j].__wteSwapped) return list[j];
+            }
+            return null;
+        };
+
         const found = [];
         for (let i = 0; i < targets.length; i++) {
-            const id = targets[i].g.configuration.id;
-            const stock = page.querySelector('.abstract_gauge_container.' + id);
-            if (!stock) return false;
+            const t = targets[i];
+            const pIdx = typeof t.pageIdx === 'number' ? t.pageIdx : 0;
+            const pageEl = pageEls[pIdx];
+            if (!pageEl) {
+                if (pIdx === 0) return false;
+                found.push(null);
+                continue;
+            }
+            const id = t.g && t.g.configuration && t.g.configuration.id;
+            const stock = findStock(pageEl, id);
+            if (!stock) {
+                if (pIdx === 0) return false;
+                found.push(null);
+                continue;
+            }
             found.push(stock);
         }
-        const fflowFound = [];
+
         const fl = fflowSpecs || [];
+        const fflowFound = [];
         for (let i = 0; i < fl.length; i++) {
-            const el = page.querySelector('.abstract_gauge_container.' + fl[i].configuration.id);
-            if (!el) return false;
-            fflowFound.push(el);
+            const entry = fl[i];
+            const spec = entry && entry.g ? entry.g : entry;
+            const pIdx = entry && typeof entry.pageIdx === 'number' ? entry.pageIdx : 0;
+            const pageEl = pageEls[pIdx];
+            if (!pageEl) {
+                if (pIdx === 0) return false;
+                fflowFound.push(null);
+                continue;
+            }
+            const id = spec && spec.configuration && spec.configuration.id;
+            const el = id ? pageEl.querySelector('.abstract_gauge_container.' + id) : null;
+            if (!el) {
+                if (pIdx === 0) return false;
+                fflowFound.push(null);
+                continue;
+            }
+            fflowFound.push({ el: el, spec: spec });
         }
-        for (let i = 0; i < fl.length; i++) {
+
+        for (let i = 0; i < fflowFound.length; i++) {
+            if (!fflowFound[i]) continue;
             try {
-                wteDecorateGauge(fflowFound[i], fl[i], host);
+                wteDecorateGauge(fflowFound[i].el, fflowFound[i].spec, host);
             } catch (e) {
                 console.error('WTG1000NxiEnhancements: EIS gauge decoration failed, keeping stock gauge', e);
             }
         }
         for (let i = 0; i < targets.length; i++) {
             const stock = found[i];
-            if (stock.__wteSwapped) continue;
+            if (!stock || stock.__wteSwapped) continue;
             const tmp = document.createElement('div');
             try {
                 (targets[i].render || wteRenderTwinDial)(targets[i].g, host, tmp);
@@ -11829,9 +15323,8 @@
                 const gc = inst && inst.airframeOptions && inst.airframeOptions.gaugeConfig;
                 if (!gc) continue;
                 // Engine page, plus the Lean and System pages (which also carry the MAN/RPM gauges).
-                const targets = [];      // all pages (MFD column dispatch)
-                const engTargets = [];   // Engine page only (PFD DOM swap)
-                const fflowEng = [];     // Engine page gauges to decorate after render (PFD DOM path)
+                const targets = [];      // all pages (MFD column dispatch & PFD DOM swap)
+                const decorSpecs = [];   // gauges to decorate after render (PFD DOM path)
                 const pages = [gc.enginePage, gc.leanPage, gc.systemPage];
                 for (let p = 0; p < pages.length; p++) {
                     const page = pages[p];
@@ -11847,17 +15340,16 @@
                         }
                         if (cfg && WTE_FFLOW_NUMERIC_IDS[cfg.id] && cfg.value1 && cfg.value2) {
                             g.__wteFflowNumeric = true;
-                            if (p === 0) fflowEng.push(g);
+                            decorSpecs.push({ g: g, pageIdx: p });
                         }
                         if (cfg && WTE_FUEL_QTY_IDS[cfg.id]) {
                             if (wteLogicNumber(cfg.maximum, NaN) === 75) cfg.endText = '>75';
                             g.__wteFuelQty = true;
-                            if (p === 0) fflowEng.push(g);
+                            decorSpecs.push({ g: g, pageIdx: p });
                         }
                         const kind = cfg && WTE_TWIN_DIAL_IDS[cfg.id];
                         if (kind && g.gaugeType !== WTE_TWIN_DIAL_TYPE && cfg.value1 && cfg.value2) {
-                            targets.push({ g: g, kind: kind });
-                            if (p === 0) engTargets.push({ g: g, kind: kind });
+                            targets.push({ g: g, kind: kind, pageIdx: p });
                         }
                     }
                 }
@@ -11871,9 +15363,8 @@
                         targets[i].g.gaugeType = WTE_TWIN_DIAL_TYPE;
                     }
                 } else {
-                    // PFD (reversionary): swap in the DOM after WT renders the EIS (Engine page only;
-                    // the PFD's reversionary EIS has no Lean/System pages).
-                    if (engTargets.length > 0 || fflowEng.length > 0) wteScheduleTwinDialDomSwap(inst, engTargets, fflowEng);
+                    // PFD (reversionary): swap in the DOM after WT renders the EIS (Engine, Lean & System pages).
+                    if (targets.length > 0 || decorSpecs.length > 0) wteScheduleTwinDialDomSwap(inst, targets, decorSpecs);
                 }
                 any = true;
             }
@@ -11908,7 +15399,7 @@
             const model = String(SimVar.GetSimVarValue('ATC MODEL', 'string') || '');
             const atcType = String(SimVar.GetSimVarValue('ATC TYPE', 'string') || '');
             const combined = title + ' ' + model + ' ' + atcType;
-            if (!(/\bCT182T\b/i.test(combined) || (/CARENADO/i.test(combined) && /\bC?T?182T\b/i.test(combined)))) {
+            if (!(/(?:^|[^A-Z0-9])CT182T(?:[^A-Z0-9]|$)/i.test(combined) || (/CARENADO/i.test(combined) && /(?:^|[^A-Z0-9])C?T?182T(?:[^A-Z0-9]|$)/i.test(combined)))) {
                 return false;
             }
             const engCnt = Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number') || 0);
@@ -12107,12 +15598,12 @@
             '  <CursorText>R</CursorText>',
             '  <CursorText2>L</CursorText2>',
             '  <Minimum>0</Minimum>',
-            '  <Maximum>43.5</Maximum>',
+            '  <Maximum>40</Maximum>',
             '  <Value><Simvar name="FUEL RIGHT QUANTITY" unit="gallons"/></Value>',
             '  <Value2><Simvar name="FUEL LEFT QUANTITY" unit="gallons"/></Value2>',
             '  <ColorZone><Color>red</Color><Begin>0</Begin><End>2.5</End></ColorZone>',
             '  <ColorZone><Color>yellow</Color><Begin>2.5</Begin><End>8</End></ColorZone>',
-            '  <ColorZone><Color>green</Color><Begin>8</Begin><End>35</End></ColorZone>',
+            '  <ColorZone><Color>green</Color><Begin>8</Begin><End>40</End></ColorZone>',
             '  <GraduationLength text="True">10</GraduationLength>',
             '  <EndText>F</EndText>',
             '</Gauge>'
@@ -12154,6 +15645,7 @@
                 const cfg = g && (g.configuration || g);
                 if (!cfg) return true;
                 const maxV = readNumExpr(cfg.maximum);
+                if (!isNaN(maxV) && maxV < 500) return false; // Not an RPM gauge (e.g. MAN IN 0-35 inHg)
                 if (!isNaN(maxV) && maxV > 2705) return true; // C172 3000 RPM scale on SystemPage
                 if (Array.isArray(cfg.colorZones) && cfg.colorZones.length > 0) {
                     let hasBadRed = false;
@@ -12187,22 +15679,37 @@
             const needsFuelFix = function (g) {
                 const cfg = g && (g.configuration || g);
                 if (!cfg) return true;
+                const titleStr = String(cfg.title || '').trim();
+                if (titleStr && !/FUEL/i.test(titleStr)) return false; // Avoid non-fuel DoubleHorizontal gauges
                 const maxV = readNumExpr(cfg.maximum);
-                if (!isNaN(maxV)) return maxV < 40; // C172 30 GAL instead of 182T 43.5 GAL
+                if (!isNaN(maxV)) return maxV < 40; // C172 30 GAL instead of 182T 40 GAL scale
                 return true;
             };
 
             const replaceByIdOrType = function (pageArr, targetId, targetType, replacement, predicate) {
                 if (!Array.isArray(pageArr) || !replacement) return false;
-                for (let i = 0; i < pageArr.length; i++) {
-                    const g = pageArr[i];
-                    if (!g) continue;
-                    const cfg = g.configuration || g;
-                    const idMatch = targetId && cfg && cfg.id === targetId;
-                    const typeMatch = !idMatch && targetType && g.gaugeType === targetType;
-                    if (idMatch || typeMatch) {
+                // Pass 1: exact ID match across the entire page so an earlier gauge of the same type is never replaced.
+                if (targetId) {
+                    for (let i = 0; i < pageArr.length; i++) {
+                        const g = pageArr[i];
+                        if (!g) continue;
+                        const cfg = g.configuration || g;
+                        if (cfg && cfg.id === targetId) {
+                            if (typeof predicate === 'function' && !predicate(g)) {
+                                return false; // Upstream already fixed this exact gauge — yield cleanly
+                            }
+                            pageArr[i] = replacement;
+                            return true;
+                        }
+                    }
+                }
+                // Pass 2: gaugeType fallback ONLY if no exact ID matched; continue scanning when predicate is false.
+                if (targetType) {
+                    for (let i = 0; i < pageArr.length; i++) {
+                        const g = pageArr[i];
+                        if (!g || g.gaugeType !== targetType) continue;
                         if (typeof predicate === 'function' && !predicate(g)) {
-                            return false; // Upstream already fixed this gauge — yield cleanly
+                            continue;
                         }
                         pageArr[i] = replacement;
                         return true;
@@ -12249,19 +15756,36 @@
         if (!menuSystem || typeof menuSystem.getMenu !== 'function') return;
         let tabsGal = 0;
         let fullGal = 0;
-        if (baronG58EisPatched) {
+        if (isBaronG58Airframe()) {
             // Beechcraft Baron G58 usable fuel presets: 136 GAL (tabs) and 194 GAL (full usable)
             tabsGal = 136;
             fullGal = 194;
-        } else if (ct182tEisPatched || isCarenadoCT182TAirframe()) {
+        } else if (isCarenadoCT182TAirframe()) {
             // Cessna 182T / T182T usable fuel presets: 64 GAL (tabs) and 87 GAL (full usable)
             tabsGal = 64;
             fullGal = 87;
-        } else if (bonanzaG36PagesAdded) {
+        } else if (isBonanzaG36Airframe()) {
             // Beechcraft Bonanza G36: 74 GAL full usable (the G36 has no tabs preset)
             fullGal = 74;
         } else {
-            return;
+            // Fallback for headless/mock environments without airframe SimVars populated
+            let hasSimIdent = false;
+            try {
+                hasSimIdent = typeof SimVar !== 'undefined' && typeof SimVar.GetSimVarValue === 'function'
+                    && Boolean(String(SimVar.GetSimVarValue('TITLE', 'string') || '') || String(SimVar.GetSimVarValue('ATC MODEL', 'string') || ''));
+            } catch (e) {}
+            if (hasSimIdent) return;
+            if (baronG58EisPatched) {
+                tabsGal = 136;
+                fullGal = 194;
+            } else if (ct182tEisPatched) {
+                tabsGal = 64;
+                fullGal = 87;
+            } else if (bonanzaG36PagesAdded) {
+                fullGal = 74;
+            } else {
+                return;
+            }
         }
         try {
             const fuelMenu = menuSystem.getMenu('fuel-rem-menu');
@@ -12281,7 +15805,21 @@
                     }
                 }
             };
-            if (tabsGal > 0) setPreset(7, tabsGal);
+            if (tabsGal > 0) {
+                setPreset(7, tabsGal);
+            } else {
+                // Airframe has no tabs preset (e.g. Bonanza G36) — clear stock C172 "35 GAL" on SK7
+                if (typeof fuelMenu.removeItem === 'function') {
+                    fuelMenu.removeItem(7);
+                } else {
+                    const item7 = typeof fuelMenu.getItem === 'function' ? fuelMenu.getItem(7) : null;
+                    if (item7) {
+                        if (item7.label && typeof item7.label.set === 'function') item7.label.set('');
+                        item7.handler = undefined;
+                        if (item7.disabled && typeof item7.disabled.set === 'function') item7.disabled.set(true);
+                    }
+                }
+            }
             setPreset(8, fullGal);
         } catch (e) {}
     }
@@ -12291,8 +15829,9 @@
             isBaronG58Airframe: isBaronG58Airframe,
             buildBaronG58LeanAndSystemXml: buildBaronG58LeanAndSystemXml,
             ensureBaronG58EisLeanAndSystemPages: ensureBaronG58EisLeanAndSystemPages,
-            patchBaronG58FuelRemMenuPresets: patchBaronG58FuelRemMenuPresets,
+            patchBaronG58FuelRemMenuPresets: patchAirframeFuelRemMenuPresets,
             isBaronG58Patched: function () { return baronG58EisPatched; },
+            wteBuildTwinDial: typeof wteBuildTwinDial === 'function' ? wteBuildTwinDial : null,
             isCarenadoCT182TAirframe: isCarenadoCT182TAirframe,
             applyCarenadoCT182TVSpeedDefaults: applyCarenadoCT182TVSpeedDefaults,
             buildCarenadoCT182TEisReplacementXml: buildCarenadoCT182TEisReplacementXml,
@@ -12325,8 +15864,9 @@
             const title = String(SimVar.GetSimVarValue('TITLE', 'string') || '');
             const model = String(SimVar.GetSimVarValue('ATC MODEL', 'string') || '');
             const combined = title + ' ' + model;
-            if (/BARON|\bG58\b|\bBE58\b/i.test(combined)) return false;
-            if (!(/\bG36\b|\bBE36\b|BONANZA/i.test(combined))) return false;
+            if (/(?:^|[^A-Z0-9])(?:G58|BE58)(?:[^A-Z0-9]|$)|BARON/i.test(combined)) return false;
+            if (/(?:^|[^A-Z0-9])(?:V35[A-Z]?|F33[A-Z]?|[ABG]36T[CP]|TC|TP|TURBO|TURBINE)(?:[^A-Z0-9]|$)|TURBO\s*BONANZA|BONANZA\s*(?:V35|F33|T[CP])/i.test(combined)) return false;
+            if (!(/(?:^|[^A-Z0-9])(?:G36|BE36)(?:[^A-Z0-9]|$)|BONANZA\s*G36/i.test(combined))) return false;
             const engCnt = Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number') || 0);
             if (engCnt > 1) return false;
             return true;
@@ -12419,9 +15959,9 @@
 
     /**
      * Leaning pointer target. Pure function (testable): returns { show, target, mpc }.
-     * `wasShown` is the previous `show`, for the hysteresis.
+     * `wasShown` is the previous `show` and `wasMpc` is the previous `mpc`, for separate hysteresis.
      */
-    function wteG36LeaningTarget(altFt, rpm, ffGph, wasShown) {
+    function wteG36LeaningTarget(altFt, rpm, ffGph, wasShown, wasMpc) {
         const t = WTE_G36_LEAN_TABLE;
         let alt = Number(altFt) || 0;
         if (alt < t[0][0]) alt = t[0][0];
@@ -12436,8 +15976,10 @@
                 break;
             }
         }
-        const mpc = rpm > WTE_G36_LEAN_MPC_RPM - (wasShown ? WTE_G36_LEAN_RPM_HYST : 0);
-        const climb = ffGph > ccVal - (wasShown ? WTE_G36_LEAN_FF_HYST : 0);
+        const prevMpc = !!wasMpc;
+        const prevCc = !!(wasShown && !prevMpc);
+        const mpc = rpm > WTE_G36_LEAN_MPC_RPM - (prevMpc ? WTE_G36_LEAN_RPM_HYST : 0);
+        const climb = ffGph > ccVal - (prevCc ? WTE_G36_LEAN_FF_HYST : 0);
         const show = rpm > 500 && (mpc || climb);
         return { show: show, target: mpc ? mpcVal : ccVal, mpc: mpc };
     }
@@ -12560,8 +16102,9 @@
         const readout = wteSvg('text', { x: cx, y: H - 3, fill: 'white', 'font-size': 24, 'text-anchor': 'middle' }, svg);
         const colorFor = function (v) {
             // Clamp like the needle, so an overspeed past the scale end stays red (not white).
+            // Iterate in reverse to match painter's order (narrow red/yellow zones declared after a base zone win).
             const cv = Math.max(min, Math.min(max, v));
-            for (let i = 0; i < zones.length; i++) {
+            for (let i = zones.length - 1; i >= 0; i--) {
                 const z = zones[i];
                 if (cv >= z.begin && cv <= z.end) {
                     const c = String(z.color).toLowerCase();
@@ -12641,7 +16184,7 @@
             value.setAttribute('font-size', String(WTE_G36_FFLOW_VALUE_FONT));
             const cfg = spec.configuration;
             // Inline style wins over the fill attribute WT keeps setting from the color zones.
-            const paint = function (v) { value.style.fill = (v >= WTE_G36_FFLOW.zones[1].begin) ? 'red' : 'white'; };
+            const paint = function (v) { value.style.fill = (v > WTE_G36_FFLOW.zones[1].begin) ? 'red' : 'white'; };
             if (cfg && cfg.value1 && logicHost && typeof logicHost.addLogicAsNumber === 'function') {
                 paint(logicHost.addLogicAsNumber(cfg.value1, paint, 1));
             } else {
@@ -12667,6 +16210,7 @@
         wteSvg('path', { d: 'M 0 36 l 4 4 l 0 6 l -8 0 l 0 -6 z', fill: 'rgb(0,220,230)', stroke: 'black', 'stroke-width': 0.5 }, g);
         g.style.display = 'none';
         let shown = false;
+        let wasMpc = false;
         const lean = {
             getValueAsNumber: function () {
                 try {
@@ -12674,8 +16218,9 @@
                     const rpm = SimVar.GetSimVarValue('PROP RPM:1', 'rpm');
                     let ff = wteLogicNumber(cfg.value1, NaN);
                     if (isNaN(ff)) ff = SimVar.GetSimVarValue('ENG FUEL FLOW GPH:1', 'gallons per hour');
-                    const r = wteG36LeaningTarget(alt, rpm, ff, shown);
+                    const r = wteG36LeaningTarget(alt, rpm, ff, shown, wasMpc);
                     shown = r.show;
+                    wasMpc = r.show && r.mpc;
                     return r.show ? r.target : -1;
                 } catch (e) {
                     return -1;
@@ -12787,9 +16332,9 @@
     // -------------------------------------------------------------------------
     let bonanzaG36PagesAdded = false;
 
-    // EGT and CHT bar graphs in deg C, as in the Garmin G36 Lean page graphic.
+    // EGT and CHT bar graphs in deg C, as in the Garmin G36 Lean page graphic (IO-550-B CHT redline: 238 °C / 460 °F).
     const WTE_G36_EGT_C = { min: 540, max: 870 };
-    const WTE_G36_CHT_C = { min: 90, max: 250 };
+    const WTE_G36_CHT_C = { min: 90, max: 238 };
 
     function buildBonanzaG36LeanAndSystemXml() {
         const ff = '<Simvar name="ENG FUEL FLOW GPH:1" unit="gallons per hour"/>';
@@ -12819,9 +16364,9 @@
         const leanXml = '<LeanPage>' + dials
             + row('FFLOW GPH', fix(1, ff))
             + cylinder('WTE_G36_EGT', 'EGT', 'GENERAL ENG EXHAUST GAS TEMPERATURE:1', WTE_G36_EGT_C, '<ShowPeak>True</ShowPeak>')
-            + cylinder('WTE_G36_CHT', 'CHT', 'ENG CYLINDER HEAD TEMPERATURE:1', WTE_G36_CHT_C, '')
+            + cylinder('WTE_G36_CHT', 'CHT', 'ENG CYLINDER HEAD TEMPERATURE:1', WTE_G36_CHT_C, '<ShowRedline>True</ShowRedline>')
             + '</LeanPage>';
-        const ffOn = '<Greater>' + ff + '<Constant>0.2</Constant></Greater>';
+        const rangeValid = '<And><Greater>' + ff + '<Constant>0.2</Constant></Greater><Greater>' + rem + '<Constant>0</Constant></Greater></And>';
         const sysXml = '<SystemPage>' + dials
             + header('SYSTEM')
             + row('OIL \u00B0C', fix(0, '<Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/>'))
@@ -12832,13 +16377,13 @@
             + row('GAL USED', fix(1, '<Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/>'))
             // ENDUR is H:MM; its value is replaced after parsing by wteG36EnduranceLogic.
             + '<Text id="wte_g36_endur"><Left>ENDUR</Left><Right><Constant>--:--</Constant></Right></Text>'
-            + row('RANGE NM', '<If><Condition>' + ffOn + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
+            + row('RANGE NM', '<If><Condition>' + rangeValid + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
             + header('ELECTRICAL')
             // ALT LOAD in percent: alternator 1 is rated 100 A, alternator 2 (standby) 20 A.
             + '<Text><Left>1</Left><Center>ALT LOAD %</Center><Right>2</Right></Text>'
-            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Multiply><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/><Constant>5</Constant></Multiply>') + '</Right></Text>'
+            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL GENALT BUS AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Multiply><Simvar name="ELECTRICAL GENALT BUS AMPS:2" unit="amps"/><Constant>5</Constant></Multiply>') + '</Right></Text>'
             + '<Text><Left>1</Left><Center>BUS VOLTS</Center><Right>2</Right></Text>'
-            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/>') + '</Right></Text>'
+            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL MAIN BUS VOLTAGE:1" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL MAIN BUS VOLTAGE:2" unit="volts"/>') + '</Right></Text>'
             + '</SystemPage>';
         return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';
     }
@@ -12912,7 +16457,6 @@
                 const gc = inst && inst.airframeOptions && inst.airframeOptions.gaugeConfig;
                 if (!gc || !Array.isArray(gc.enginePage)) continue;
                 const dials = [];        // MAN / RPM specs (all pages)
-                const engDials = [];     // ... on the Engine page (the PFD swap handles only those)
                 const decorated = [];    // stock Engine-page gauges to touch up after WT renders them
                 const pageNames = ['enginePage', 'leanPage', 'systemPage'];
                 for (let p = 0; p < pageNames.length; p++) {
@@ -12928,10 +16472,9 @@
                         g.__wteG36Done = true;
                         any = true;
                         if (role === 'man' || role === 'rpm') {
-                            dials.push(g);
-                            if (p === 0) engDials.push(g);
+                            dials.push({ g: g, pageIdx: p });
                         } else if (wteNeedsDecoration(g)) {
-                            decorated.push(g);
+                            decorated.push({ g: g, pageIdx: p });
                         }
                     }
                 }
@@ -12940,13 +16483,13 @@
                 if (canDispatch) {
                     // MFD: WT's column renders our dials in place of the stock gauges and decorates the rest.
                     for (let i = 0; i < dials.length; i++) {
-                        dials[i].__wteOrigType = dials[i].gaugeType;
-                        dials[i].gaugeType = WTE_SINGLE_DIAL_TYPE;
+                        dials[i].g.__wteOrigType = dials[i].g.gaugeType;
+                        dials[i].g.gaugeType = WTE_SINGLE_DIAL_TYPE;
                     }
                 } else {
-                    // PFD (reversionary): swap the dials in after WT draws the stock Engine page.
+                    // PFD (reversionary): swap the dials in after WT draws the stock EIS (Engine, Lean & System pages).
                     const targets = [];
-                    for (let i = 0; i < engDials.length; i++) targets.push({ g: engDials[i], render: wteRenderSingleDial });
+                    for (let i = 0; i < dials.length; i++) targets.push({ g: dials[i].g, render: wteRenderSingleDial, pageIdx: dials[i].pageIdx });
                     wteScheduleTwinDialDomSwap(inst, targets, decorated);
                 }
             }
@@ -12972,6 +16515,8 @@
             isBonanzaG36Patched: function () { return bonanzaG36EisPatched; }
         };
     } catch (e) {}
+
+    let hasInstalledPluginInstance = false;
 
     class WTG1000NxiEnhancementsPlugin extends BasePlugin {
         onPageSelectMenuSystemInitialized() {
@@ -12999,6 +16544,9 @@
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.menuSystem) {
                     installEasyUsabilityMenuHooks(this.binder.menuSystem);
                     patchAirframeFuelRemMenuPresets(this.binder.menuSystem);
+                    if (typeof onFailureEngineMenuSystemInitialized === 'function') {
+                        onFailureEngineMenuSystemInitialized(this.binder.menuSystem);
+                    }
                 }
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.viewService) {
                     registerMediumMfdPages(this.binder.viewService);
@@ -13023,9 +16571,10 @@
 
         onInstalled() {
             try {
-                if (!shouldInstallG1000Enhancements) {
+                if (!shouldInstallG1000Enhancements || hasInstalledPluginInstance) {
                     return;
                 }
+                hasInstalledPluginInstance = true;
                 const binder = this.binder;
                 ensureBaronG58EisLeanAndSystemPages();
                 applyBaronG58TwinDials();
@@ -13046,11 +16595,8 @@
                 installIlsNavToNavFix(binder);
                 installAvionicsFailureSystem(binder);
                 installNavComEnhancements(binder);
-                if (binder && binder.menuSystem) {
-                    installEasyUsabilityMenuHooks(binder.menuSystem);
-                }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 828);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 828);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 829);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 829);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

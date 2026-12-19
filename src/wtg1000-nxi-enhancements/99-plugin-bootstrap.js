@@ -1,3 +1,5 @@
+    let hasInstalledPluginInstance = false;
+
     class WTG1000NxiEnhancementsPlugin extends BasePlugin {
         onPageSelectMenuSystemInitialized() {
             try {
@@ -24,6 +26,9 @@
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.menuSystem) {
                     installEasyUsabilityMenuHooks(this.binder.menuSystem);
                     patchAirframeFuelRemMenuPresets(this.binder.menuSystem);
+                    if (typeof onFailureEngineMenuSystemInitialized === 'function') {
+                        onFailureEngineMenuSystemInitialized(this.binder.menuSystem);
+                    }
                 }
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.viewService) {
                     registerMediumMfdPages(this.binder.viewService);
@@ -48,9 +53,10 @@
 
         onInstalled() {
             try {
-                if (!shouldInstallG1000Enhancements) {
+                if (!shouldInstallG1000Enhancements || hasInstalledPluginInstance) {
                     return;
                 }
+                hasInstalledPluginInstance = true;
                 const binder = this.binder;
                 ensureBaronG58EisLeanAndSystemPages();
                 applyBaronG58TwinDials();
@@ -71,11 +77,8 @@
                 installIlsNavToNavFix(binder);
                 installAvionicsFailureSystem(binder);
                 installNavComEnhancements(binder);
-                if (binder && binder.menuSystem) {
-                    installEasyUsabilityMenuHooks(binder.menuSystem);
-                }
-                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 828);
-                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 828);
+                safeSetSimVar('L:WTG1000_MOD_ALIVE', 'Number', 829);
+                safeSetSimVar('L:CT182T_PLUGIN_ALIVE', 'Number', 829);
             } catch (e) {
                 console.error('WTG1000NxiEnhancementsPlugin: onInstalled error', e);
             }

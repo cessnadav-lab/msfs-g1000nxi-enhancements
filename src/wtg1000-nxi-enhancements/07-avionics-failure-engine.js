@@ -58,6 +58,7 @@
         brg2SourceType: -1,
         brg2SourceIndex: 1,
         rawIasKts: 0,
+        rawTasKts: 0,
         rawIndAltFt: 0,
         rawPressAltFt: 0,
         pitotLocked: false,
@@ -77,6 +78,15 @@
             gea1: 'On',
             xpdr: 'On'
         },
+        hasEverAppliedFailure: false,
+        lastTelemetrySimVars: {},
+        pollTickCount: 0,
+        cachedSlowVars: null,
+        wasGmu1Fail: false,
+        gmu1RecoveryGuardUntilMs: 0,
+        realMfdPowerOn: null,
+        everSawAvionicsBus2On: false,
+        pfdRevSyncTimer: null,
         wasGpsLoi: false,
         gpsIntegOkUntilMs: 0,
         activeAlertKeys: {},
@@ -89,9 +99,12 @@
         mfdReversionaryActive: false,
         mfdRevLoading: false,
         mfdRevMounted: false,
+        mfdRevPendingUntilMenuInit: false,
+        mfdRevRetryAfterMs: 0,
         mfdRevCallbacks: [],
         mfdRevPfdMod: null,
         mfdRevViewService: null,
+        mfdRevHorizonRef: null,
         mfdRevMapInsetRef: null,
         mfdRevHsiRef: null,
         mfdRevBipRef: null,
@@ -165,7 +178,9 @@
                         }
                     }
                 }
-                const ud = plan && plan.getUserData ? plan.getUserData('approach_details') : null;
+                const ud = (fms && fms.approachDetails)
+                    ? (typeof fms.approachDetails.get === 'function' ? fms.approachDetails.get() : fms.approachDetails)
+                    : null;
                 if (ud && isApproachActive) {
                     const rt = Number(ud.referenceType || ud.type || 0);
                     const garmin = window.garminsdk || {};
@@ -200,7 +215,8 @@
         let extGia1Fail = false;
         let extGia2Fail = false;
 
-        if (overrides && typeof overrides === 'object') {
+        const isPollTick = Boolean(overrides && typeof overrides === 'object' && overrides._isPollTick === true);
+        if (overrides && typeof overrides === 'object' && !isPollTick) {
             rawLruMask = Math.max(0, Math.floor(Number(overrides.lruMask) || 0));
             rawExtraMask = Math.max(0, Math.floor(Number(overrides.extraMask) || 0));
             if (overrides.hwDisplayBackup !== undefined) {
@@ -226,17 +242,39 @@
             extGia2Fail = (failureRuntime.extGia2State === 'Off' || failureRuntime.extGia2State === 'Failed');
             try {
                 if (typeof SimVar !== 'undefined') {
-                    rawLruMask = Math.max(0, Math.floor(Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_LRU_MASK', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_LRU_MASK', 'Number') || 0)));
+                    const refreshSlow = !isPollTick || !failureRuntime.cachedSlowVars || ((failureRuntime.pollTickCount % 5) === 0);
+                    if (isPollTick) {
+                        failureRuntime.pollTickCount++;
+                    }
+                    const priLru = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_LRU_MASK', 'Number') || 0);
                     rawExtraMask = Math.max(0, Math.floor(Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_EXTRA_MASK', 'Number') || 0)));
-                    legGps1 = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_GPS1', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_GPS1', 'Number') || 0);
-                    legGps2 = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_GPS2', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_GPS2', 'Number') || 0);
-                    legWaas = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_WAAS', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_WAAS', 'Number') || 0);
-                    legRaim = Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_RAIM', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_RAIM', 'Number') || 0);
-                    hwBackup = Number(SimVar.GetSimVarValue('L:AS1000_MID_Display_Backup_Active', 'Number') || SimVar.GetSimVarValue('L:AS1000_MIDCom_Display_Backup_Active', 'Number') || 0);
-                    // 3rd-party aircraft GPS circuit breakers (e.g. COWS DA40/DA42 L:CB_GP1 / L:CB_GP2) and MSFS native GPS failure
-                    extCbGp1 = Number(SimVar.GetSimVarValue('L:CB_GP1', 'Number') || 0);
-                    extCbGp2 = Number(SimVar.GetSimVarValue('L:CB_GP2', 'Number') || 0);
-                    simPartialGps = Number(SimVar.GetSimVarValue('PARTIAL PANEL GPS', 'Enum') || 0);
+                    const priHwBackup = Number(SimVar.GetSimVarValue('L:AS1000_MID_Display_Backup_Active', 'Number') || 0);
+
+                    if (refreshSlow) {
+                        const slow = {
+                            legLru: priLru ? 0 : Number(SimVar.GetSimVarValue('L:CT182T_FAIL_LRU_MASK', 'Number') || 0),
+                            legGps1: Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_GPS1', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_GPS1', 'Number') || 0),
+                            legGps2: Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_GPS2', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_GPS2', 'Number') || 0),
+                            legWaas: Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_WAAS', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_WAAS', 'Number') || 0),
+                            legRaim: Number(SimVar.GetSimVarValue('L:WTG1000_FAIL_RAIM', 'Number') || SimVar.GetSimVarValue('L:CT182T_FAIL_RAIM', 'Number') || 0),
+                            altHwBackup: priHwBackup ? 0 : Number(SimVar.GetSimVarValue('L:AS1000_MIDCom_Display_Backup_Active', 'Number') || 0),
+                            // 3rd-party aircraft GPS circuit breakers (e.g. COWS DA40/DA42 L:CB_GP1 / L:CB_GP2) and MSFS native GPS failure
+                            extCbGp1: Number(SimVar.GetSimVarValue('L:CB_GP1', 'Number') || 0),
+                            extCbGp2: Number(SimVar.GetSimVarValue('L:CB_GP2', 'Number') || 0),
+                            simPartialGps: Number(SimVar.GetSimVarValue('PARTIAL PANEL GPS', 'Enum') || 0)
+                        };
+                        failureRuntime.cachedSlowVars = slow;
+                    }
+                    const sv = failureRuntime.cachedSlowVars;
+                    rawLruMask = Math.max(0, Math.floor(priLru || sv.legLru || 0));
+                    legGps1 = sv.legGps1;
+                    legGps2 = sv.legGps2;
+                    legWaas = sv.legWaas;
+                    legRaim = sv.legRaim;
+                    hwBackup = priHwBackup || sv.altHwBackup || 0;
+                    extCbGp1 = sv.extCbGp1;
+                    extCbGp2 = sv.extCbGp2;
+                    simPartialGps = sv.simPartialGps;
                 }
             } catch (e) {}
         }
@@ -360,6 +398,10 @@
         const mfdBlanked = gdu2Fail;
         const pfdReversionary = !pfdBlanked && displayBackup;
         const mfdReversionary = !mfdBlanked && displayBackup;
+        const hasLegacyModFail = Boolean(legGps1 > 0 || legGps2 > 0 || legWaas > 0 || legRaim > 0);
+        const reversionaryActive = Boolean(pfdReversionary || mfdReversionary || displayBackup);
+        const hasModLruOrExtraFail = Boolean(rawLruMask !== 0 || (rawExtraMask & ~FAIL_EXTRA_BIT.DISPLAY_BACKUP) !== 0 || hasLegacyModFail);
+        const hasModFailureOrOverride = Boolean(hasModLruOrExtraFail || reversionaryActive);
 
         // Compute effective 21-bit LRU status mask for Aux - System Status & Telemetry
         let effectiveLruMask = rawLruMask;
@@ -438,6 +480,10 @@
             mfdBlanked: mfdBlanked,
             pfdReversionary: pfdReversionary,
             mfdReversionary: mfdReversionary,
+            reversionaryActive: reversionaryActive,
+            hasLegacyModFail: hasLegacyModFail,
+            hasModLruOrExtraFail: hasModLruOrExtraFail,
+            hasModFailureOrOverride: hasModFailureOrOverride,
             cdiIsGps: cdiIsGps,
             cdiNavIndex: cdiNavIndex,
             isApproachActive: aprCtx.isApproachActive
@@ -487,7 +533,7 @@
             push('gs2', 'G/S2 FAIL', 'G/S2 is inoperative.');
         }
         if (eff.gdc1Fail) {
-            push('gdc1', 'GDC1 MANIFEST', 'GDC1 software mismatch, communication halted.');
+            push('gdc1', 'GDC1 FAIL', 'GDC1 air data computer is inoperative.');
         }
         if (eff.iasInvalid && !eff.grs1Fail) {
             push('ahrs-tas', 'AHRS1 TAS', 'AHRS1 not receiving airspeed.');
@@ -499,7 +545,7 @@
             push('oat', 'GDC1 OAT', 'Outside air temperature probe fault.');
         }
         if (eff.grs1Fail) {
-            push('grs1', 'GRS1 MANIFEST', 'GRS1 software mismatch, communication halted.');
+            push('grs1', 'GRS1 FAIL', 'GRS1 AHRS unit is inoperative.');
         } else if (eff.ahrsNoAiding) {
             push('ahrs-fault', 'AHRS1 FAULT', 'AHRS1 not receiving airspeed or GPS information.');
         }
@@ -507,7 +553,7 @@
             push('hdg-fault', 'HDG FAULT', 'AHRS1 magnetometer fault has occurred.');
         }
         if (eff.gea1Fail) {
-            push('gea1', 'GEA1 MANIFEST', 'GEA1 software mismatch, communication halted.');
+            push('gea1', 'GEA1 FAIL', 'GEA1 engine/airframe unit is inoperative.');
         }
         if (eff.gma1Fail) {
             push('gma1', 'GMA1 FAIL', 'GMA1 is inoperative. Fail-safe audio on COM1.');
@@ -583,7 +629,10 @@
                 try {
                     if (this.dataIntegrityModule && failureRuntime.dataIntegrityModules.indexOf(this.dataIntegrityModule) < 0) {
                         failureRuntime.dataIntegrityModules.push(this.dataIntegrityModule);
-                        syncMapDataIntegrityModules(computeEffectiveAvionicsFailureState());
+                        const initEff = computeEffectiveAvionicsFailureState();
+                        if (initEff.hasModLruOrExtraFail || failureRuntime.hasEverAppliedFailure) {
+                            syncMapDataIntegrityModules(initEff);
+                        }
                     }
                 } catch (e) {}
                 return r;
@@ -653,8 +702,11 @@
             '}' +
             '#wt-afcs-fail-badge {' +
             '  position:absolute; left:2px; top:1px; right:2px; height:22px; z-index:195;' +
-            '  background:#000; border:1px solid #ff2222; color:#ff2222; font-size:16px; font-weight:bold;' +
+            '  background:#d40000; border:1px solid #ff4444; color:#ffffff; font-size:16px; font-weight:bold;' +
             '  display:flex; align-items:center; justify-content:center; letter-spacing:0.5px; pointer-events:none;' +
+            '}' +
+            '#wt-afcs-fail-badge.wt-afcs-caution {' +
+            '  background:#ffbf00; border:1px solid #ffd84d; color:#000000;' +
             '}' +
             '#wt-hsi-dr-badge {' +
             '  position:absolute; left:132px; top:198px; z-index:185; padding:1px 5px;' +
@@ -680,7 +732,7 @@
             '  background:#ff1e1e; color:#fff; font-size:11px; font-weight:bold; border-radius:2px; pointer-events:none;' +
             '}' +
             '#wt-eis-fail-overlay {' +
-            '  position:absolute; left:0; top:0; width:100%; height:100%; z-index:210; pointer-events:none;' +
+            '  position:absolute; left:0; top:0; width:100%; height:calc(100% - 56px); z-index:210; pointer-events:none;' +
             '  background:rgba(8,10,14,0.92); padding:6px 4px; box-sizing:border-box; display:flex; flex-direction:column; gap:6px;' +
             '}' +
             '.wt-eis-fail-cell {' +
@@ -694,12 +746,16 @@
             '  display:flex; align-items:center; justify-content:center; color:rgba(255,255,255,0.08); font-size:13px; pointer-events:all;' +
             '}' +
             'body.wt-dr-amber-mode .FixDistValue, body.wt-dr-amber-mode .FixBrgValue,' +
-            'body.wt-dr-amber-mode .nav-data-bar-field-model-value, body.wt-dr-amber-mode #HSI .dtk-box span.size20,' +
+            'body.wt-dr-amber-mode .nav-data-bar-field-model-value,' +
+            'body.wt-dr-amber-mode .nav-data-field-gps, body.wt-dr-amber-mode .nav-data-field-value,' +
+            'body.wt-dr-amber-mode #HSI .dtk-box span.size20,' +
             'body.wt-dr-amber-mode .wind-overlay div, body.wt-dr-amber-mode .wind-overlay span {' +
             '  color:#ffbf00 !important;' +
             '}' +
-            'body.wt-cdi-needle-hidden .hsi-rose-needle-deviation, body.wt-cdi-needle-hidden .hsi-map-deviation,' +
-            'body.wt-cdi-needle-hidden .xtk-deviation, body.wt-cdi-needle-hidden #HSI [class*="deviation"] {' +
+            'body.wt-cdi-needle-hidden .hsi-rose-needle-group, body.wt-cdi-needle-hidden #HSI .hsi-rose-needle-group,' +
+            'body.wt-cdi-needle-hidden .hsi-rose-needle-dev, body.wt-cdi-needle-hidden .hsi-rose-needle-deviation,' +
+            'body.wt-cdi-needle-hidden .hsi-map-deviation, body.wt-cdi-needle-hidden .xtk-deviation,' +
+            'body.wt-cdi-needle-hidden #HSI [class*="deviation"] {' +
             '  visibility:hidden !important;' +
             '}';
         document.head.appendChild(st);
@@ -721,8 +777,13 @@
             el.id = id;
             el.className = className;
             parent.appendChild(el);
-        } else if (el.parentNode !== parent) {
-            parent.appendChild(el);
+        } else {
+            if (el.className !== className) {
+                el.className = className;
+            }
+            if (el.parentNode !== parent) {
+                parent.appendChild(el);
+            }
         }
         if (el.innerHTML !== htmlText) {
             el.innerHTML = htmlText;
@@ -906,6 +967,108 @@
         return code;
     }
 
+    function setFailureTelemetrySimVar(name, unit, value) {
+        if (failureRuntime.lastTelemetrySimVars[name] === value) {
+            return;
+        }
+        failureRuntime.lastTelemetrySimVars[name] = value;
+        safeSetSimVar(name, unit, value);
+    }
+
+    function shouldAllowMfdRevHardwareControl() {
+        if (!failureRuntime.mfdReversionaryActive) {
+            return false;
+        }
+        // Only let MFD's reversionary NavProcessor / Altimeter / XPDR execute hardware K-events (CRS/BARO/STD/CDI)
+        // when PFD (GDU1) is actually failed/blanked. During manual DISPLAY BACKUP with a live PFD, PFD handles them once.
+        try {
+            const curEff = computeEffectiveAvionicsFailureState();
+            return Boolean(curEff.gdu1Fail);
+        } catch (e) {}
+        return false;
+    }
+
+    function createMfdRevControlBus(baseBus) {
+        const gatedControlTopics = {
+            'hEvent': true,
+            'std_baro_switch': true,
+            'cdi_src_switch': true,
+            'brg_src_switch': true,
+            'dme_toggle': true,
+            'xpdr_send_ident_1': true,
+            'xpdr_code_set': true,
+            'xpdr_state_set': true
+        };
+        const proxyBus = {
+            on: function (topic, handler, paused) {
+                if (gatedControlTopics[topic]) {
+                    const wrapped = function (data) {
+                        if (!shouldAllowMfdRevHardwareControl()) {
+                            return;
+                        }
+                        return handler(data);
+                    };
+                    return baseBus.on(topic, wrapped, paused);
+                }
+                return baseBus.on(topic, handler, paused);
+            },
+            off: function (topic, handler) {
+                return baseBus.off(topic, handler);
+            },
+            pub: function (topic, data, sync, cached) {
+                if (failureRuntime.mfdRevMounted && !failureRuntime.mfdReversionaryActive) {
+                    return;
+                }
+                const effectiveSync = sync && shouldAllowMfdRevHardwareControl();
+                return baseBus.pub(topic, data, effectiveSync, cached);
+            },
+            getSubscriber: function () {
+                return new sdk.EventSubscriber(proxyBus);
+            },
+            getPublisher: function () {
+                return {
+                    pub: function (topic, data, sync, cached) {
+                        return proxyBus.pub(topic, data, sync, cached);
+                    }
+                };
+            }
+        };
+        return proxyBus;
+    }
+
+    function setMfdRevHorizonAwake(awake) {
+        try {
+            const phd = failureRuntime.mfdRevHorizonRef && failureRuntime.mfdRevHorizonRef.instance;
+            if (!phd) return;
+            const fn = awake ? 'wake' : 'sleep';
+            const sv = phd.synVisRef && phd.synVisRef.instance;
+            const hr = sv && sv.horizonRef && sv.horizonRef.instance;
+            if (hr && typeof hr[fn] === 'function') {
+                hr[fn]();
+            } else if (hr && hr.bingRef && hr.bingRef.instance && typeof hr.bingRef.instance[fn] === 'function') {
+                hr.bingRef.instance[fn]();
+            } else if (sv && typeof sv[fn] === 'function') {
+                sv[fn]();
+            } else if (typeof phd[fn] === 'function') {
+                phd[fn]();
+            }
+        } catch (e) {}
+    }
+
+    function isMfdMenuSystemReady() {
+        const menuSys = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
+        if (!menuSys) return false;
+        try {
+            if (typeof menuSys.getMenu === 'function' && menuSys.getMenu('navmap-root')) {
+                return true;
+            }
+            if (menuSys.registeredMenus && menuSys.registeredMenus['navmap-root']) {
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
     function mountMfdReversionaryComponentsWithSources(pfdCssText, pfdJsText) {
         if (failureRuntime.mfdRevMounted) return true;
         if (typeof document === 'undefined' || !document.body || !document.head) return false;
@@ -914,294 +1077,373 @@
         if (!mfd || !mfd.bus || !mfd.planner || !mfd.fms || !mfd.airframeOptions || !sdk || !garmin) {
             return false;
         }
-        // 1. Inject scoped PFD.css
-        if (!document.getElementById('wt-mfd-pfd-scoped-css')) {
-            const st = document.createElement('style');
-            st.id = 'wt-mfd-pfd-scoped-css';
-            st.textContent = scopePfdCssForMfdReversionary(pfdCssText);
-            document.head.appendChild(st);
-        }
-        // 2. Evaluate patched PFD.js in isolated closure (no global registerInstrument or window.g1000nxipfd side-effects)
-        const patchedJs = patchPfdJsForMfdReversionary(pfdJsText);
-        const evalFn = new Function('msfssdk', 'garminsdk', 'registerInstrument', patchedJs + '\nreturn g1000nxipfd;');
-        const pfdMod = evalFn(sdk, garmin, function () {});
-        if (!pfdMod || !pfdMod.PrimaryHorizonDisplay || !pfdMod.HSI) {
-            return false;
-        }
-        failureRuntime.mfdRevPfdMod = pfdMod;
-        patchMapDataIntegrityForMod(pfdMod);
-        // 3. Create PFD DOM containers inside MFD's #Electricity & #InstrumentsContainer
-        const elecEl = document.getElementById('Electricity');
-        const instrEl = document.getElementById('InstrumentsContainer');
-        const navComEl = document.getElementById('NavComBox');
-        if (!elecEl || !instrEl || !navComEl) {
-            return false;
-        }
-
-        let horizonEl = document.getElementById('HorizonContainer');
-        if (!horizonEl) {
-            horizonEl = document.createElement('div');
-            horizonEl.id = 'HorizonContainer';
-            elecEl.insertBefore(horizonEl, instrEl);
-        }
-
-        let revInstrEl = document.getElementById('wt-mfd-rev-instruments');
-        if (!revInstrEl) {
-            revInstrEl = document.createElement('div');
-            revInstrEl.id = 'wt-mfd-rev-instruments';
-            const softKeysEl = document.getElementById('SoftKeys');
-            if (softKeysEl && softKeysEl.parentNode === instrEl) {
-                instrEl.insertBefore(revInstrEl, softKeysEl);
-            } else {
-                instrEl.appendChild(revInstrEl);
+        const createdDomEls = [];
+        const cleanupPartialMount = function () {
+            for (let c = createdDomEls.length - 1; c >= 0; c--) {
+                try {
+                    const node = createdDomEls[c];
+                    if (node && node.parentNode) node.parentNode.removeChild(node);
+                } catch (e) {}
             }
-        }
-
-        let casEl = document.getElementById('cas');
-        if (!casEl) {
-            casEl = document.createElement('div');
-            casEl.id = 'cas';
-            instrEl.appendChild(casEl);
-        }
-        let warnEl = document.getElementById('warnings');
-        if (!warnEl) {
-            warnEl = document.createElement('div');
-            warnEl.id = 'warnings';
-            instrEl.appendChild(warnEl);
-        }
-        // 4. Construct PFD-specific backplane instruments & controllers on MFD's bus
-        // Note: NavIndicatorController must defer initial cached bus notifications until HSI/VDI/FMA refs are rendered!
-        const bus = mfd.bus;
-        const navProc = new sdk.NavProcessor(bus, new pfdMod.NPConfig(bus, mfd.planner));
-        const xpdrInst = new sdk.XPDRInstrument(bus);
-        const ctrlSurfPub = sdk.ControlSurfacesPublisher ? new sdk.ControlSurfacesPublisher(bus, 3) : null;
-        const casXmlLogicHost = new sdk.CompositeLogicXMLHost();
-        const alertsSubj = new pfdMod.AlertsSubject(bus);
-        if (pfdMod.CasAlertsBridge) {
-            try { new pfdMod.CasAlertsBridge(bus); } catch (e) {}
-        }
-        const deferredNavSubs = [];
-        const deferredNavBus = {
-            on: function (topic, handler, paused) {
-                const sub = bus.on(topic, handler, true);
-                if (!paused) {
-                    deferredNavSubs.push(sub);
-                }
-                return sub;
-            },
-            off: function (topic, handler) {
-                return bus.off(topic, handler);
-            },
-            pub: function (topic, data, sync, cached) {
-                return bus.pub(topic, data, sync, cached);
-            },
-            getSubscriber: function () {
-                return new sdk.EventSubscriber(deferredNavBus);
-            },
-            getPublisher: function () {
-                return bus.getPublisher();
-            }
+            failureRuntime.mfdRevMounted = false;
+            failureRuntime.mfdRevPfdMod = null;
+            failureRuntime.mfdRevViewService = null;
+            failureRuntime.mfdRevHorizonRef = null;
+            failureRuntime.mfdRevHsiRef = null;
+            failureRuntime.mfdRevMapInsetRef = null;
+            failureRuntime.mfdRevBipRef = null;
+            failureRuntime.mfdRevRootMenu = null;
         };
-        const navIndCtrl = new garmin.NavIndicatorController(deferredNavBus, mfd.fms);
-        navIndCtrl.bus = bus;
-        const iasDataProvider = new pfdMod.G1000AirspeedIndicatorDataProvider(bus, mfd.airframeOptions.airspeedIndicatorConfig);
-        const vSpeedMgr = new pfdMod.VSpeedUserSettingManager(bus, mfd.airframeOptions.vSpeedGroups);
 
-        // 5. Render 100% genuine Working Title PFD components (Figure 1-5 Reversionary Mode layout)
-        const FS = sdk.FSComponent;
-        const hsiRef = FS.createRef();
-        const mapInsetRef = FS.createRef();
-        const bipRef = FS.createRef();
-        failureRuntime.mfdRevHsiRef = hsiRef;
-        failureRuntime.mfdRevMapInsetRef = mapInsetRef;
-        failureRuntime.mfdRevBipRef = bipRef;
-
-        FS.render(FS.buildComponent(pfdMod.PrimaryHorizonDisplay, {
-            bus: bus,
-            fms: mfd.fms,
-            flightPlanner: mfd.planner,
-            hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter
-        }), horizonEl);
-        FS.render(FS.buildComponent(pfdMod.HSI, {
-            ref: hsiRef,
-            bus: bus,
-            flightPlanner: mfd.planner,
-            navIndicatorController: navIndCtrl,
-            tas: mfd.tas,
-            unitsSettingManager: garmin.UnitsUserSettings.getManager(bus)
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.FlightDirector, { bus: bus }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.G1000AirspeedIndicator, {
-            dataProvider: iasDataProvider,
-            config: mfd.airframeOptions.airspeedIndicatorConfig,
-            vSpeedSettingManager: vSpeedMgr,
-            declutter: sdk.Subject.create(false)
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.VerticalSpeedIndicator, {
-            bus: bus,
-            navIndicatorController: navIndCtrl
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.Altimeter, {
-            bus: bus,
-            g1000Publisher: mfd.g1000ControlPublisher,
-            hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.MarkerBeacon, { bus: bus }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.DMEWindow, { bus: bus, navIndicatorController: navIndCtrl }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.VerticalDeviation, { bus: bus, navIndicatorController: navIndCtrl }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.Fma, {
-            bus: bus,
-            planner: mfd.planner,
-            navController: navIndCtrl
-        }), navComEl);
-        FS.render(FS.buildComponent(pfdMod.BottomInfoPanel, {
-            ref: bipRef,
-            bus: bus,
-            controlPublisher: mfd.controlPublisher,
-            unitsSettingManager: garmin.UnitsUserSettings.getManager(bus)
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.WindOverlay, { bus: bus }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.MapInset, {
-            ref: mapInsetRef,
-            bus: bus,
-            flightPlanner: mfd.planner,
-            tas: mfd.tas
-        }), revInstrEl);
-        FS.render(FS.buildComponent(pfdMod.CAS, {
-            bus: bus,
-            logicHandler: casXmlLogicHost,
-            annunciations: mfd.airframeOptions.annunciationConfig,
-            cautionSoundId: 'tone_caution',
-            warningSoundId: 'tone_warning'
-        }), casEl);
-        FS.render(FS.buildComponent(pfdMod.WarningDisplay, {
-            bus: bus,
-            logicHandler: casXmlLogicHost,
-            warnings: mfd.airframeOptions.warningConfig
-        }), warnEl);
-
-        // 5b. Now that HSI, VDI, DMEWindow, VSI, and FMA refs are mounted, resume NavIndicatorController subscriptions & init backplane instruments
-        for (let i = 0; i < deferredNavSubs.length; i++) {
-            try { deferredNavSubs[i].resume(true); } catch (e) {}
-        }
-        navProc.init();
         try {
-            if (typeof SimVar !== 'undefined') {
-                const gpsDrives = Number(SimVar.GetSimVarValue('GPS DRIVES NAV1', 'Bool') || 0) > 0;
-                const navSel = Number(SimVar.GetSimVarValue('AUTOPILOT NAV SELECTED', 'Number') || 1);
-                if (!gpsDrives && navSel === 2 && typeof navProc.switchCdiSrc === 'function') {
-                    navProc.switchCdiSrc(1);
+            // 1. Inject scoped PFD.css
+            if (!document.getElementById('wt-mfd-pfd-scoped-css')) {
+                const st = document.createElement('style');
+                st.id = 'wt-mfd-pfd-scoped-css';
+                st.textContent = scopePfdCssForMfdReversionary(pfdCssText);
+                document.head.appendChild(st);
+                createdDomEls.push(st);
+            }
+            // 2. Evaluate patched PFD.js in isolated closure (no global registerInstrument or window.g1000nxipfd side-effects)
+            const patchedJs = patchPfdJsForMfdReversionary(pfdJsText);
+            const evalFn = new Function(
+                'msfssdk', 'garminsdk', 'registerInstrument',
+                patchedJs + '\nreturn (typeof g1000nxipfd !== "undefined" ? g1000nxipfd : null);'
+            );
+            const pfdMod = evalFn(sdk, garmin, function () {});
+            if (!pfdMod || !pfdMod.PrimaryHorizonDisplay || !pfdMod.HSI) {
+                cleanupPartialMount();
+                return false;
+            }
+            failureRuntime.mfdRevPfdMod = pfdMod;
+            patchMapDataIntegrityForMod(pfdMod);
+            // 3. Create PFD DOM containers inside MFD's #Electricity & #InstrumentsContainer
+            const elecEl = document.getElementById('Electricity');
+            const instrEl = document.getElementById('InstrumentsContainer');
+            const navComEl = document.getElementById('NavComBox');
+            if (!elecEl || !instrEl || !navComEl) {
+                cleanupPartialMount();
+                return false;
+            }
+
+            let horizonEl = document.getElementById('HorizonContainer');
+            if (!horizonEl) {
+                horizonEl = document.createElement('div');
+                horizonEl.id = 'HorizonContainer';
+                elecEl.insertBefore(horizonEl, instrEl);
+                createdDomEls.push(horizonEl);
+            }
+
+            let revInstrEl = document.getElementById('wt-mfd-rev-instruments');
+            if (!revInstrEl) {
+                revInstrEl = document.createElement('div');
+                revInstrEl.id = 'wt-mfd-rev-instruments';
+                const softKeysEl = document.getElementById('SoftKeys');
+                if (softKeysEl && softKeysEl.parentNode === instrEl) {
+                    instrEl.insertBefore(revInstrEl, softKeysEl);
+                } else {
+                    instrEl.appendChild(revInstrEl);
                 }
+                createdDomEls.push(revInstrEl);
             }
-        } catch (e) {}
-        xpdrInst.init();
-        if (ctrlSurfPub) {
-            if (typeof ctrlSurfPub.init === 'function') ctrlSurfPub.init();
-            if (typeof ctrlSurfPub.startPublish === 'function') ctrlSurfPub.startPublish();
-        }
-        iasDataProvider.init();
 
-        // Drive NavProcessor, XPDRInstrument, ControlSurfacesPublisher, and CAS XML logic on MFD's update loop
-        bus.getSubscriber().on('simTimeHiFreq').handle(function () {
-            try { navProc.onUpdate(); } catch (e) {}
-            try { xpdrInst.onUpdate(); } catch (e) {}
-            try { if (ctrlSurfPub) ctrlSurfPub.onUpdate(); } catch (e) {}
-            try { if (failureRuntime.mfdReversionaryActive) casXmlLogicHost.update(mfd.deltaTime || 33); } catch (e) {}
-        });
+            let casEl = document.getElementById('cas');
+            if (!casEl) {
+                casEl = document.createElement('div');
+                casEl.id = 'cas';
+                instrEl.appendChild(casEl);
+                createdDomEls.push(casEl);
+            }
+            let warnEl = document.getElementById('warnings');
+            if (!warnEl) {
+                warnEl = document.createElement('div');
+                warnEl.id = 'warnings';
+                instrEl.appendChild(warnEl);
+                createdDomEls.push(warnEl);
+            }
 
-        // Ensure DA/MDA altitude units match user settings
-        try {
-            garmin.UnitsUserSettings.getManager(bus).altitudeUnits.sub(function (u) {
-                const minsPub = bus.getPublisher();
-                if (u === sdk.UnitType.FOOT) minsPub.pub('set_da_distance_unit', 'feet', true, true);
-                else if (u === sdk.UnitType.METER) minsPub.pub('set_da_distance_unit', 'meters', true, true);
-            }, true);
-        } catch (e) {}
-
-        // 6. Initialize isolated Reversionary PFDViewService on MFD (active ONLY while mfdReversionaryActive === true)
-        if (pfdMod.PFDViewService) {
-            const revVs = new pfdMod.PFDViewService(bus);
-            const origRevInteraction = revVs.onInteractionEvent.bind(revVs);
-            revVs.onInteractionEvent = function (hEvt) {
-                if (!failureRuntime.mfdReversionaryActive) return false;
-                return origRevInteraction(hEvt);
+            // 4. Construct PFD-specific backplane instruments & controllers on MFD's bus
+            // Note: revControlBus filters hardware H-events / CRS / BARO / STD / CDI commands when inactive or when PFD is alive!
+            // Note: NavIndicatorController must defer initial cached bus notifications until HSI/VDI/FMA refs are rendered!
+            const bus = mfd.bus;
+            const revControlBus = createMfdRevControlBus(bus);
+            const revG1000Publisher = {
+                publishEvent: function (topic, data) {
+                    // Keep PFD popup softkeys (Alerts / ADF-DME / Tmr-Ref / Nearest) local to MFD so manual DISPLAY BACKUP
+                    // never triggers popups on a live PFD!
+                    if (topic === 'pfd_alert_push' || topic === 'pfd_dme_push' || topic === 'pfd_timerref_push' || topic === 'pfd_nearest_push') {
+                        try { bus.pub(topic, data, false, false); } catch (e) {}
+                        return;
+                    }
+                    if (mfd.g1000ControlPublisher && typeof mfd.g1000ControlPublisher.publishEvent === 'function') {
+                        return mfd.g1000ControlPublisher.publishEvent(topic, data);
+                    }
+                    try { bus.pub(topic, data, true, false); } catch (e) {}
+                }
             };
-            if (mfd.viewService && !mfd.viewService.__wtRevGuarded) {
-                mfd.viewService.__wtRevGuarded = true;
-                const origMfdInteraction = mfd.viewService.onInteractionEvent.bind(mfd.viewService);
-                mfd.viewService.onInteractionEvent = function (hEvt) {
-                    if (failureRuntime.mfdReversionaryActive) return false;
-                    return origMfdInteraction(hEvt);
+            const navProc = new sdk.NavProcessor(revControlBus, new pfdMod.NPConfig(revControlBus, mfd.planner));
+            const xpdrInst = new sdk.XPDRInstrument(revControlBus);
+            const ctrlSurfPub = sdk.ControlSurfacesPublisher ? new sdk.ControlSurfacesPublisher(bus, 3) : null;
+            const casXmlLogicHost = new sdk.CompositeLogicXMLHost();
+            const alertsSubj = new pfdMod.AlertsSubject(bus);
+            if (pfdMod.CasAlertsBridge) {
+                try { new pfdMod.CasAlertsBridge(bus); } catch (e) {}
+            }
+            const deferredNavSubs = [];
+            const deferredNavBus = {
+                on: function (topic, handler, paused) {
+                    const sub = bus.on(topic, handler, true);
+                    if (!paused) {
+                        deferredNavSubs.push(sub);
+                    }
+                    return sub;
+                },
+                off: function (topic, handler) {
+                    return bus.off(topic, handler);
+                },
+                pub: function (topic, data, sync, cached) {
+                    return bus.pub(topic, data, sync, cached);
+                },
+                getSubscriber: function () {
+                    return new sdk.EventSubscriber(deferredNavBus);
+                },
+                getPublisher: function () {
+                    return bus.getPublisher();
+                }
+            };
+            const navIndCtrl = new garmin.NavIndicatorController(deferredNavBus, mfd.fms);
+            navIndCtrl.bus = bus;
+            const iasDataProvider = new pfdMod.G1000AirspeedIndicatorDataProvider(bus, mfd.airframeOptions.airspeedIndicatorConfig);
+            const vSpeedMgr = new pfdMod.VSpeedUserSettingManager(bus, mfd.airframeOptions.vSpeedGroups);
+
+            // 5. Render 100% genuine Working Title PFD components (Figure 1-5 Reversionary Mode layout)
+            const FS = sdk.FSComponent;
+            const horizonRef = FS.createRef();
+            const hsiRef = FS.createRef();
+            const mapInsetRef = FS.createRef();
+            const bipRef = FS.createRef();
+            failureRuntime.mfdRevHorizonRef = horizonRef;
+            failureRuntime.mfdRevHsiRef = hsiRef;
+            failureRuntime.mfdRevMapInsetRef = mapInsetRef;
+            failureRuntime.mfdRevBipRef = bipRef;
+
+            FS.render(FS.buildComponent(pfdMod.PrimaryHorizonDisplay, {
+                ref: horizonRef,
+                bus: bus,
+                fms: mfd.fms,
+                flightPlanner: mfd.planner,
+                hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter
+            }), horizonEl);
+            FS.render(FS.buildComponent(pfdMod.HSI, {
+                ref: hsiRef,
+                bus: bus,
+                flightPlanner: mfd.planner,
+                navIndicatorController: navIndCtrl,
+                tas: mfd.tas,
+                unitsSettingManager: garmin.UnitsUserSettings.getManager(bus)
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.FlightDirector, { bus: bus }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.G1000AirspeedIndicator, {
+                dataProvider: iasDataProvider,
+                config: mfd.airframeOptions.airspeedIndicatorConfig,
+                vSpeedSettingManager: vSpeedMgr,
+                declutter: sdk.Subject.create(false)
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.VerticalSpeedIndicator, {
+                bus: bus,
+                navIndicatorController: navIndCtrl
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.Altimeter, {
+                bus: revControlBus,
+                g1000Publisher: revG1000Publisher,
+                hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.MarkerBeacon, { bus: bus }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.DMEWindow, { bus: bus, navIndicatorController: navIndCtrl }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.VerticalDeviation, { bus: bus, navIndicatorController: navIndCtrl }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.Fma, {
+                bus: bus,
+                planner: mfd.planner,
+                navController: navIndCtrl
+            }), navComEl);
+            FS.render(FS.buildComponent(pfdMod.BottomInfoPanel, {
+                ref: bipRef,
+                bus: bus,
+                controlPublisher: mfd.controlPublisher,
+                unitsSettingManager: garmin.UnitsUserSettings.getManager(bus)
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.WindOverlay, { bus: bus }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.MapInset, {
+                ref: mapInsetRef,
+                bus: bus,
+                flightPlanner: mfd.planner,
+                tas: mfd.tas
+            }), revInstrEl);
+            FS.render(FS.buildComponent(pfdMod.CAS, {
+                bus: bus,
+                logicHandler: casXmlLogicHost,
+                annunciations: mfd.airframeOptions.annunciationConfig,
+                cautionSoundId: 'tone_caution',
+                warningSoundId: 'tone_warning'
+            }), casEl);
+            FS.render(FS.buildComponent(pfdMod.WarningDisplay, {
+                bus: bus,
+                logicHandler: casXmlLogicHost,
+                warnings: mfd.airframeOptions.warningConfig
+            }), warnEl);
+
+            // 5b. Now that HSI, VDI, DMEWindow, VSI, and FMA refs are mounted, resume NavIndicatorController subscriptions & init backplane instruments
+            for (let i = 0; i < deferredNavSubs.length; i++) {
+                try { deferredNavSubs[i].resume(true); } catch (e) {}
+            }
+            navProc.init();
+            try {
+                if (typeof SimVar !== 'undefined') {
+                    const gpsDrives = Number(SimVar.GetSimVarValue('GPS DRIVES NAV1', 'Bool') || 0) > 0;
+                    const navSel = Number(SimVar.GetSimVarValue('AUTOPILOT NAV SELECTED', 'Number') || 1);
+                    if (!gpsDrives && navSel === 2 && typeof navProc.switchCdiSrc === 'function') {
+                        navProc.switchCdiSrc(1);
+                    }
+                }
+            } catch (e) {}
+            xpdrInst.init();
+            if (ctrlSurfPub) {
+                if (typeof ctrlSurfPub.init === 'function') ctrlSurfPub.init();
+                if (typeof ctrlSurfPub.startPublish === 'function') ctrlSurfPub.startPublish();
+            }
+            iasDataProvider.init();
+
+            // Drive NavProcessor, XPDRInstrument, ControlSurfacesPublisher, and CAS XML logic ONLY while MFD Reversionary is active
+            bus.getSubscriber().on('simTimeHiFreq').handle(function () {
+                if (!failureRuntime.mfdReversionaryActive) {
+                    return;
+                }
+                try { navProc.onUpdate(); } catch (e) {}
+                try { xpdrInst.onUpdate(); } catch (e) {}
+                try { if (ctrlSurfPub) ctrlSurfPub.onUpdate(); } catch (e) {}
+                try { casXmlLogicHost.update(mfd.deltaTime || 33); } catch (e) {}
+            });
+
+            // Ensure DA/MDA altitude units match user settings
+            try {
+                garmin.UnitsUserSettings.getManager(bus).altitudeUnits.sub(function (u) {
+                    const minsPub = bus.getPublisher();
+                    if (u === sdk.UnitType.FOOT) minsPub.pub('set_da_distance_unit', 'feet', false, true);
+                    else if (u === sdk.UnitType.METER) minsPub.pub('set_da_distance_unit', 'meters', false, true);
+                }, true);
+            } catch (e) {}
+
+            // 6. Initialize isolated Reversionary PFDViewService on MFD (active ONLY while mfdReversionaryActive === true)
+            if (pfdMod.PFDViewService) {
+                const revPopupTopics = {
+                    'pfd_alert_push': true,
+                    'pfd_dme_push': true,
+                    'pfd_timerref_push': true,
+                    'pfd_nearest_push': true
                 };
-            }
-            const facLoader = mfd.loader || new sdk.FacilityLoader(sdk.FacilityRepository.getRepository(bus));
-            revVs.registerView('FPL', function () { return FS.buildComponent(pfdMod.FPL, { viewService: revVs, bus: bus, fms: mfd.fms, title: 'Flight Plan', showTitle: true }); });
-            revVs.registerView('PROC', function () { return FS.buildComponent(pfdMod.PFDProc, { viewService: revVs, title: 'Procedures', showTitle: true, fms: mfd.fms }); });
-            revVs.registerView('DirectTo', function () { return FS.buildComponent(pfdMod.PFDDirectTo, { viewService: revVs, bus: bus, fms: mfd.fms, title: 'Direct To', showTitle: true }); });
-            revVs.registerView('WptInfo', function () { return FS.buildComponent(pfdMod.PFDWptInfo, { viewService: revVs, bus: bus, title: 'Waypoint Information', showTitle: true }); });
-            revVs.registerView('MessageDialog', function () { return FS.buildComponent(pfdMod.MessageDialog, { viewService: revVs, title: '', showTitle: false }); });
-            revVs.registerView('SetRunway', function () { return FS.buildComponent(pfdMod.PFDSetRunway, { viewService: revVs, title: 'Set Runway', showTitle: true }); });
-            revVs.registerView('SelectDeparture', function () { return FS.buildComponent(pfdMod.PFDSelectDepartureView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Departure', showTitle: true }); });
-            revVs.registerView('SelectApproach', function () { return FS.buildComponent(pfdMod.PFDSelectApproachView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Approach', showTitle: true, hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter }); });
-            revVs.registerView('SelectArrival', function () { return FS.buildComponent(pfdMod.PFDSelectArrivalView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Arrival', showTitle: true }); });
-            revVs.registerView(pfdMod.ContextMenuDialog.name, function () { return FS.buildComponent(pfdMod.ContextMenuDialog, { viewService: revVs, title: '', showTitle: false, upperKnobCanScroll: true }); });
-            revVs.registerView('PageMenuDialog', function () { return FS.buildComponent(pfdMod.PFDPageMenuDialog, { viewService: revVs, title: 'Page Menu', showTitle: true }); });
-            revVs.registerView(pfdMod.TimerRef.name, function () { return FS.buildComponent(pfdMod.TimerRef, { viewService: revVs, title: 'TimerRef', showTitle: false, bus: bus, vSpeedSettingManager: vSpeedMgr, unitsSettingManager: garmin.UnitsUserSettings.getManager(bus), hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter }); });
-            revVs.registerView(pfdMod.ADFDME.name, function () { return FS.buildComponent(pfdMod.ADFDME, { viewService: revVs, bus: bus, title: 'ADF/DME TUNING', showTitle: true, navIndicatorController: navIndCtrl }); });
-            revVs.registerView('WptDup', function () { return FS.buildComponent(pfdMod.PFDWptDupDialog, { viewService: revVs, title: 'Duplicate Waypoints', showTitle: true }); });
-            revVs.registerView(pfdMod.Nearest.name, function () { return FS.buildComponent(pfdMod.Nearest, { viewService: revVs, bus: bus, loader: facLoader, publisher: mfd.controlPublisher, title: 'Nearest Airports', showTitle: true }); });
-            revVs.registerView(pfdMod.PFDSetup.name, function () { return FS.buildComponent(pfdMod.PFDSetup, { viewService: revVs, title: 'PFD Setup Menu', showTitle: true, bus: bus }); });
-            revVs.registerView(pfdMod.Alerts.name, function () { return FS.buildComponent(pfdMod.Alerts, { data: alertsSubj, viewService: revVs, title: 'Alerts', showTitle: true }); });
-            revVs.registerView('SelectAirway', function () { return FS.buildComponent(pfdMod.PFDSelectAirway, { viewService: revVs, title: 'Select Airway', showTitle: true, fms: mfd.fms }); });
-            revVs.registerView('HoldAt', function () { return FS.buildComponent(pfdMod.PFDHold, { viewService: revVs, title: 'Hold at', showTitle: true, fms: mfd.fms, bus: bus }); });
-            failureRuntime.mfdRevViewService = revVs;
-        }
-
-        // 7. Register Reversionary PFD SoftKey menus on MFD's SoftKeyMenuSystem
-        const menuSys = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
-        if (menuSys && typeof menuSys.addMenu === 'function') {
-            const revRoot = new pfdMod.RootMenu(menuSys, mfd.controlPublisher, mfd.g1000ControlPublisher, bus);
-            revRoot.getItem(0).label.set('Engine');
-            const revEngHandler = function () { triggerAircraftEngineSoftkey(menuSys, revEngHandler); };
-            revRoot.getItem(0).handler = revEngHandler;
-            if (pfdMod.PFDUserSettings && pfdMod.PfdMapLayoutSettingMode) {
-                const mapLayoutSetting = pfdMod.PFDUserSettings.getManager(bus).getSetting('mapLayout');
-                revRoot.getItem(2).handler = function () {
-                    mapLayoutSetting.value = (mapLayoutSetting.value === pfdMod.PfdMapLayoutSettingMode.TFC)
-                        ? pfdMod.PfdMapLayoutSettingMode.Inset
-                        : pfdMod.PfdMapLayoutSettingMode.TFC;
+                const revVsBus = {
+                    on: function (topic, handler, paused) {
+                        if (revPopupTopics[topic]) {
+                            const wrapped = function (data) {
+                                if (!failureRuntime.mfdReversionaryActive) return;
+                                return handler(data);
+                            };
+                            return bus.on(topic, wrapped, paused);
+                        }
+                        return bus.on(topic, handler, paused);
+                    },
+                    off: function (topic, handler) { return bus.off(topic, handler); },
+                    pub: function (topic, data, sync, cached) { return bus.pub(topic, data, sync, cached); },
+                    getSubscriber: function () { return new sdk.EventSubscriber(revVsBus); },
+                    getPublisher: function () { return bus.getPublisher(); }
                 };
+                const revVs = new pfdMod.PFDViewService(revVsBus);
+                const origRevInteraction = revVs.onInteractionEvent.bind(revVs);
+                revVs.onInteractionEvent = function (hEvt) {
+                    if (!failureRuntime.mfdReversionaryActive) return false;
+                    return origRevInteraction(hEvt);
+                };
+                if (mfd.viewService && !mfd.viewService.__wtRevGuarded) {
+                    mfd.viewService.__wtRevGuarded = true;
+                    const origMfdInteraction = mfd.viewService.onInteractionEvent.bind(mfd.viewService);
+                    mfd.viewService.onInteractionEvent = function (hEvt) {
+                        if (failureRuntime.mfdReversionaryActive) return false;
+                        return origMfdInteraction(hEvt);
+                    };
+                }
+                const facLoader = mfd.loader || new sdk.FacilityLoader(sdk.FacilityRepository.getRepository(bus));
+                revVs.registerView('FPL', function () { return FS.buildComponent(pfdMod.FPL, { viewService: revVs, bus: bus, fms: mfd.fms, title: 'Flight Plan', showTitle: true }); });
+                revVs.registerView('PROC', function () { return FS.buildComponent(pfdMod.PFDProc, { viewService: revVs, title: 'Procedures', showTitle: true, fms: mfd.fms }); });
+                revVs.registerView('DirectTo', function () { return FS.buildComponent(pfdMod.PFDDirectTo, { viewService: revVs, bus: bus, fms: mfd.fms, title: 'Direct To', showTitle: true }); });
+                revVs.registerView('WptInfo', function () { return FS.buildComponent(pfdMod.PFDWptInfo, { viewService: revVs, bus: bus, title: 'Waypoint Information', showTitle: true }); });
+                revVs.registerView('MessageDialog', function () { return FS.buildComponent(pfdMod.MessageDialog, { viewService: revVs, title: '', showTitle: false }); });
+                revVs.registerView('SetRunway', function () { return FS.buildComponent(pfdMod.PFDSetRunway, { viewService: revVs, title: 'Set Runway', showTitle: true }); });
+                revVs.registerView('SelectDeparture', function () { return FS.buildComponent(pfdMod.PFDSelectDepartureView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Departure', showTitle: true }); });
+                revVs.registerView('SelectApproach', function () { return FS.buildComponent(pfdMod.PFDSelectApproachView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Approach', showTitle: true, hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter }); });
+                revVs.registerView('SelectArrival', function () { return FS.buildComponent(pfdMod.PFDSelectArrivalView, { viewService: revVs, bus: bus, fms: mfd.fms, calculator: mfd.calculator, title: 'Select Arrival', showTitle: true }); });
+                revVs.registerView(pfdMod.ContextMenuDialog.name, function () { return FS.buildComponent(pfdMod.ContextMenuDialog, { viewService: revVs, title: '', showTitle: false, upperKnobCanScroll: true }); });
+                revVs.registerView('PageMenuDialog', function () { return FS.buildComponent(pfdMod.PFDPageMenuDialog, { viewService: revVs, title: 'Page Menu', showTitle: true }); });
+                revVs.registerView(pfdMod.TimerRef.name, function () { return FS.buildComponent(pfdMod.TimerRef, { viewService: revVs, title: 'TimerRef', showTitle: false, bus: bus, vSpeedSettingManager: vSpeedMgr, unitsSettingManager: garmin.UnitsUserSettings.getManager(bus), hasRadioAltimeter: mfd.airframeOptions.hasRadioAltimeter }); });
+                revVs.registerView(pfdMod.ADFDME.name, function () { return FS.buildComponent(pfdMod.ADFDME, { viewService: revVs, bus: bus, title: 'ADF/DME TUNING', showTitle: true, navIndicatorController: navIndCtrl }); });
+                revVs.registerView('WptDup', function () { return FS.buildComponent(pfdMod.PFDWptDupDialog, { viewService: revVs, title: 'Duplicate Waypoints', showTitle: true }); });
+                revVs.registerView(pfdMod.Nearest.name, function () { return FS.buildComponent(pfdMod.Nearest, { viewService: revVs, bus: bus, loader: facLoader, publisher: mfd.controlPublisher, title: 'Nearest Airports', showTitle: true }); });
+                revVs.registerView(pfdMod.PFDSetup.name, function () { return FS.buildComponent(pfdMod.PFDSetup, { viewService: revVs, title: 'PFD Setup Menu', showTitle: true, bus: bus }); });
+                revVs.registerView(pfdMod.Alerts.name, function () { return FS.buildComponent(pfdMod.Alerts, { data: alertsSubj, viewService: revVs, title: 'Alerts', showTitle: true }); });
+                revVs.registerView('SelectAirway', function () { return FS.buildComponent(pfdMod.PFDSelectAirway, { viewService: revVs, title: 'Select Airway', showTitle: true, fms: mfd.fms }); });
+                revVs.registerView('HoldAt', function () { return FS.buildComponent(pfdMod.PFDHold, { viewService: revVs, title: 'Hold at', showTitle: true, fms: mfd.fms, bus: bus }); });
+                failureRuntime.mfdRevViewService = revVs;
             }
-            failureRuntime.mfdRevRootMenu = revRoot;
-            menuSys.addMenu('rev-pfd-root', revRoot);
-            menuSys.addMenu('map-hsi', new pfdMod.MapHSIMenu(menuSys));
-            menuSys.addMenu('map-hsi-layout', new pfdMod.MapHSILayoutMenu(menuSys));
-            menuSys.addMenu('pfd-opt', new pfdMod.PFDOptMenu(menuSys, mfd.controlPublisher, mfd.g1000ControlPublisher, bus));
-            menuSys.addMenu('svt', new pfdMod.SVTMenu(menuSys));
-            menuSys.addMenu('wind', new pfdMod.WindMenu(menuSys));
-            menuSys.addMenu('alt-units', new pfdMod.ALTUnitsMenu(menuSys));
-            menuSys.addMenu('xpdr', new pfdMod.XPDRMenu(menuSys, mfd.controlPublisher, mfd.g1000ControlPublisher, bus));
-            menuSys.addMenu('xpdr-code', new pfdMod.XPDRCodeMenu(menuSys, bus, mfd.g1000ControlPublisher));
+
+            // 7. Register Reversionary PFD SoftKey menus on MFD's SoftKeyMenuSystem
+            const menuSys = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
+            if (menuSys && typeof menuSys.addMenu === 'function') {
+                const revRoot = new pfdMod.RootMenu(menuSys, mfd.controlPublisher, revG1000Publisher, bus);
+                revRoot.getItem(0).label.set('Engine');
+                const revEngHandler = function () { triggerAircraftEngineSoftkey(menuSys, revEngHandler); };
+                revRoot.getItem(0).handler = revEngHandler;
+                if (pfdMod.PFDUserSettings && pfdMod.PfdMapLayoutSettingMode) {
+                    const mapLayoutSetting = pfdMod.PFDUserSettings.getManager(bus).getSetting('mapLayout');
+                    revRoot.getItem(2).handler = function () {
+                        mapLayoutSetting.value = (mapLayoutSetting.value === pfdMod.PfdMapLayoutSettingMode.TFC)
+                            ? pfdMod.PfdMapLayoutSettingMode.Inset
+                            : pfdMod.PfdMapLayoutSettingMode.TFC;
+                    };
+                }
+                failureRuntime.mfdRevRootMenu = revRoot;
+                menuSys.addMenu('rev-pfd-root', revRoot);
+                menuSys.addMenu('map-hsi', new pfdMod.MapHSIMenu(menuSys));
+                menuSys.addMenu('map-hsi-layout', new pfdMod.MapHSILayoutMenu(menuSys));
+                menuSys.addMenu('pfd-opt', new pfdMod.PFDOptMenu(menuSys, mfd.controlPublisher, revG1000Publisher, bus));
+                menuSys.addMenu('svt', new pfdMod.SVTMenu(menuSys));
+                menuSys.addMenu('wind', new pfdMod.WindMenu(menuSys));
+                menuSys.addMenu('alt-units', new pfdMod.ALTUnitsMenu(menuSys));
+                menuSys.addMenu('xpdr', new pfdMod.XPDRMenu(menuSys, mfd.controlPublisher, revG1000Publisher, bus));
+                menuSys.addMenu('xpdr-code', new pfdMod.XPDRCodeMenu(menuSys, bus, revG1000Publisher));
+            }
+
+            // Sync radio states & active CDI source immediately
+            try {
+                mfd.controlPublisher.publishEvent('publish_radio_states', true);
+                mfd.controlPublisher.publishEvent('init_cdi', true);
+            } catch (e) {}
+
+            // Replay existing alerts locally into MFD's AlertsSubject so Alerts softkey & popup are populated immediately
+            try {
+                const pub = bus.getPublisher();
+                const curEff = computeEffectiveAvionicsFailureState();
+                const alerts = buildExpectedSystemAlerts(curEff);
+                for (let i = 0; i < alerts.length; i++) {
+                    pub.pub('alerts_push', { key: alerts[i].key, title: alerts[i].title, message: alerts[i].message }, false, false);
+                }
+            } catch (e) {}
+
+            failureRuntime.mfdRevMounted = true;
+            return true;
+        } catch (err) {
+            console.error('WTG1000NxiEnhancements: mountMfdReversionaryComponentsWithSources failed', err);
+            cleanupPartialMount();
+            return false;
         }
-
-        // Sync radio states & active CDI source immediately
-        try {
-            mfd.controlPublisher.publishEvent('publish_radio_states', true);
-            mfd.controlPublisher.publishEvent('init_cdi', true);
-        } catch (e) {}
-
-        // Replay existing alerts into MFD's AlertsSubject so Alerts softkey & popup are populated immediately
-        try {
-            const pub = bus.getPublisher();
-            const curEff = computeEffectiveAvionicsFailureState();
-            const alerts = buildExpectedSystemAlerts(curEff);
-            for (let i = 0; i < alerts.length; i++) {
-                pub.pub('alerts_push', { key: alerts[i].key, title: alerts[i].title, message: alerts[i].message }, true, false);
-            }
-        } catch (e) {}
-
-        failureRuntime.mfdRevMounted = true;
-        return true;
     }
 
     function fetchTextFileViaXhr(url, onDone) {
@@ -1228,6 +1470,64 @@
         }
     }
 
+    function buildPfdAssetUrlCandidates(ext) {
+        const isV2 = isWtg1000V2Runtime();
+        const list = [];
+        const add = function (u) { if (u && list.indexOf(u) < 0) list.push(u); };
+        try {
+            if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+                const sel = ext === 'css' ? 'link[href]' : 'script[src]';
+                const attr = ext === 'css' ? 'href' : 'src';
+                const nodes = document.querySelectorAll(sel);
+                for (let i = 0; i < nodes.length; i++) {
+                    const raw = String(nodes[i].getAttribute ? (nodes[i].getAttribute(attr) || '') : (nodes[i][attr] || ''));
+                    if (/\/wtg1000v?2?\/mfd\/mfd\.(css|js)$/i.test(raw)) {
+                        add(raw.replace(/\/mfd\/mfd\.(css|js)$/i, function (m) {
+                            return m.replace(/mfd/gi, function (tok) { return tok === tok.toUpperCase() ? 'PFD' : 'pfd'; });
+                        }));
+                    }
+                }
+            }
+        } catch (e) {}
+        if (isV2) {
+            if (ext === 'css') {
+                add('/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/PFD.css');
+                add('/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/pfd.css');
+                add('/Pages/VCockpit/Instruments/NavSystems/WTG1000v2/PFD/PFD.css');
+            } else {
+                add('/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/pfd.js');
+                add('/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/PFD.js');
+                add('/Pages/VCockpit/Instruments/NavSystems/WTG1000v2/PFD/PFD.js');
+            }
+        } else {
+            if (ext === 'css') {
+                add('/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.css');
+            } else {
+                add('/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.js');
+            }
+        }
+        return list;
+    }
+
+    function fetchFirstTextViaXhr(urls, onDone) {
+        let idx = 0;
+        const next = function () {
+            if (idx >= urls.length) {
+                onDone(null);
+                return;
+            }
+            const url = urls[idx++];
+            fetchTextFileViaXhr(url, function (txt) {
+                if (txt) {
+                    onDone(txt);
+                } else {
+                    next();
+                }
+            });
+        };
+        next();
+    }
+
     function ensureMfdNativeReversionaryMounted(onReady) {
         if (failureRuntime.mfdRevMounted) {
             if (typeof onReady === 'function') onReady(true);
@@ -1248,20 +1548,15 @@
             }
         };
 
-        const isV2 = isWtg1000V2Runtime();
-        const pfdCssUrl = isV2
-            ? '/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/PFD.css'
-            : '/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.css';
-        const pfdJsUrl = isV2
-            ? '/pages/vcockpit/instruments/navsystems/wtg1000v2/pfd/pfd.js'
-            : '/Pages/VCockpit/Instruments/NavSystems/WTG1000/PFD/PFD.js';
+        const cssUrls = buildPfdAssetUrlCandidates('css');
+        const jsUrls = buildPfdAssetUrlCandidates('js');
 
-        fetchTextFileViaXhr(pfdCssUrl, function (cssText) {
+        fetchFirstTextViaXhr(cssUrls, function (cssText) {
             if (!cssText) {
                 finishAll(false);
                 return;
             }
-            fetchTextFileViaXhr(pfdJsUrl, function (jsText) {
+            fetchFirstTextViaXhr(jsUrls, function (jsText) {
                 if (!jsText) {
                     finishAll(false);
                     return;
@@ -1278,13 +1573,14 @@
     }
 
     function syncMfdNativeReversionaryMode(eff) {
-        if (!failureRuntime.isMfd || typeof document === 'undefined' || !document.body) return;
+        if (!failureRuntime.isMfd || typeof document === 'undefined' || !document.body) return true;
         const wantRev = Boolean(eff.mfdReversionary);
         if (!wantRev && !failureRuntime.mfdReversionaryActive) {
-            return;
+            failureRuntime.mfdRevPendingUntilMenuInit = false;
+            return true;
         }
         if (wantRev && failureRuntime.mfdReversionaryActive && failureRuntime.mfdRevMounted) {
-            return;
+            return true;
         }
 
         const mfd = typeof document.querySelector === 'function' ? document.querySelector('wtg1000-mfd') : null;
@@ -1292,12 +1588,14 @@
 
         if (!wantRev) {
             failureRuntime.mfdReversionaryActive = false;
+            failureRuntime.mfdRevPendingUntilMenuInit = false;
             if (document.body.classList) {
                 document.body.classList.remove('wt-mfd-reversionary-active');
             }
             if (typeof document.body.removeAttribute === 'function') {
                 document.body.removeAttribute('reversionary');
             }
+            setMfdRevHorizonAwake(false);
             try {
                 if (failureRuntime.mfdRevViewService) {
                     failureRuntime.mfdRevViewService.clearStack(true);
@@ -1310,6 +1608,13 @@
                 }
             } catch (e) {}
             try {
+                const mfdMod = window.g1000nximfd || {};
+                const enginePageVal = (mfdMod.EISPageTypes && mfdMod.EISPageTypes.Engine !== undefined) ? mfdMod.EISPageTypes.Engine : 0;
+                if (failureRuntime.bus && typeof failureRuntime.bus.getPublisher === 'function') {
+                    failureRuntime.bus.getPublisher().pub('eis_page_select', enginePageVal, false, true);
+                }
+            } catch (e) {}
+            try {
                 if (menuSys && typeof menuSys.clear === 'function') {
                     menuSys.clear();
                     menuSys.pushMenu('navmap-root');
@@ -1318,13 +1623,33 @@
                     mfd.viewService.open(failureRuntime.mfdSavedPageKey || 'NavMapPage');
                 }
             } catch (e) {}
-            return;
+            return true;
+        }
+
+        // Defer boot-time MFD reversionary activation until MFD's navmap-root softkey menu is registered
+        if (!isMfdMenuSystemReady()) {
+            failureRuntime.mfdRevPendingUntilMenuInit = true;
+            return false;
+        }
+        failureRuntime.mfdRevPendingUntilMenuInit = false;
+
+        if (!failureRuntime.mfdRevMounted && failureRuntime.mfdRevRetryAfterMs && Date.now() < failureRuntime.mfdRevRetryAfterMs) {
+            return false;
         }
 
         // Entering MFD Reversionary Mode
         ensureMfdNativeReversionaryMounted(function (ok) {
+            if (!ok) {
+                failureRuntime.mfdRevRetryAfterMs = Date.now() + 2000;
+                failureRuntime.lastStateSig = '';
+                return;
+            }
+            failureRuntime.mfdRevRetryAfterMs = 0;
             const latestEff = computeEffectiveAvionicsFailureState();
-            if (!ok || !latestEff.mfdReversionary) return;
+            if (!latestEff.mfdReversionary) {
+                setMfdRevHorizonAwake(false);
+                return;
+            }
             if (failureRuntime.mfdReversionaryActive) return;
             failureRuntime.mfdReversionaryActive = true;
 
@@ -1343,6 +1668,8 @@
             if (typeof document.body.setAttribute === 'function') {
                 document.body.setAttribute('reversionary', 'true');
             }
+
+            setMfdRevHorizonAwake(true);
 
             // Configure Reversionary OAT & Inset Map layout immediately (matching Garmin Fig. 1-5)
             try {
@@ -1370,10 +1697,10 @@
                     failureRuntime.mfdRevBipRef.instance.tempBox.instance.classList.add('reversionary');
                 }
                 if (failureRuntime.mfdRevRootMenu) {
+                    const curMenuSysForEng = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
                     failureRuntime.mfdRevRootMenu.getItem(0).label.set('Engine');
-                    failureRuntime.mfdRevRootMenu.getItem(0).handler = function () {
-                        if (menuSys) menuSys.pushMenu('engine-menu');
-                    };
+                    const revEngHandler = function () { triggerAircraftEngineSoftkey(curMenuSysForEng, revEngHandler); };
+                    failureRuntime.mfdRevRootMenu.getItem(0).handler = revEngHandler;
                 }
             } catch (e) {}
 
@@ -1386,27 +1713,30 @@
             } catch (e) {}
 
             // Force immediate failure/Red-X/integrity pass onto the newly mounted Reversionary PFD instruments
-            failureRuntime.lastStateSig = '';
-            failureRuntime.lastBusStates = {};
-            applyAvionicsFailureStateToDisplay(latestEff);
+            if (latestEff.hasModLruOrExtraFail || failureRuntime.hasEverAppliedFailure) {
+                failureRuntime.lastStateSig = '';
+                failureRuntime.lastBusStates = {};
+                applyAvionicsFailureStateToDisplay(latestEff);
+            }
         });
+        return Boolean(failureRuntime.mfdRevMounted && failureRuntime.mfdReversionaryActive);
     }
 
     function publishLiveReversionaryDomTelemetry() {
         try {
             if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
-            const rectOf = function (sel) {
-                const el = document.querySelector(sel);
-                if (!el || typeof el.getBoundingClientRect !== 'function') return null;
-                return el.getBoundingClientRect();
-            };
             if (failureRuntime.isMfd) {
-                safeSetSimVar('L:WTG1000_DBG_MFD_REV_MOUNTED', 'Number', failureRuntime.mfdRevMounted ? 1 : 0);
-                safeSetSimVar('L:WTG1000_DBG_MFD_REV_ACTIVE', 'Number', failureRuntime.mfdReversionaryActive ? 1 : 0);
+                setFailureTelemetrySimVar('L:WTG1000_DBG_MFD_REV_MOUNTED', 'Number', failureRuntime.mfdRevMounted ? 1 : 0);
+                setFailureTelemetrySimVar('L:WTG1000_DBG_MFD_REV_ACTIVE', 'Number', failureRuntime.mfdReversionaryActive ? 1 : 0);
                 if (!failureRuntime.mfdReversionaryActive) {
-                    safeSetSimVar('L:WTG1000_DBG_MFD_REV_DOM_MASK', 'Number', 0);
+                    setFailureTelemetrySimVar('L:WTG1000_DBG_MFD_REV_DOM_MASK', 'Number', 0);
                     return;
                 }
+                const rectOf = function (sel) {
+                    const el = document.querySelector(sel);
+                    if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+                    return el.getBoundingClientRect();
+                };
                 let mask = 0;
                 const rHorWrap = rectOf('#HorizonContainer');
                 const rAtt = rectOf('#HorizonContainer .attitude-container');
@@ -1431,15 +1761,20 @@
                 if (rEis && rEis.left < 10 && rEis.width >= 145 && rEis.height >= 550) mask |= 256;
                 const skLabels = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('.softkey-tab-label') : [];
                 if (skLabels.length >= 12 && skLabels[0].textContent === 'Engine' && skLabels[1].textContent === 'Map/HSI' && skLabels[5].textContent === 'CDI') mask |= 512;
-                safeSetSimVar('L:WTG1000_DBG_MFD_REV_DOM_MASK', 'Number', mask);
+                setFailureTelemetrySimVar('L:WTG1000_DBG_MFD_REV_DOM_MASK', 'Number', mask);
             } else if (failureRuntime.isPfd) {
                 if (!failureRuntime.pfdReversionaryActive) {
-                    safeSetSimVar('L:WTG1000_DBG_PFD_REV_DOM_OK', 'Number', 0);
+                    setFailureTelemetrySimVar('L:WTG1000_DBG_PFD_REV_DOM_OK', 'Number', 0);
                 } else {
+                    const rectOf = function (sel) {
+                        const el = document.querySelector(sel);
+                        if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+                        return el.getBoundingClientRect();
+                    };
                     const rEis = rectOf('.eis:not(.hidden)');
                     const rOat = rectOf('.bip-temp-box.reversionary');
                     const ok = (rEis && rEis.width >= 140 && rEis.height >= 500 && rOat && rOat.left >= 150) ? 1 : 0;
-                    safeSetSimVar('L:WTG1000_DBG_PFD_REV_DOM_OK', 'Number', ok);
+                    setFailureTelemetrySimVar('L:WTG1000_DBG_PFD_REV_DOM_OK', 'Number', ok);
                 }
             }
         } catch (e) {}
@@ -1480,46 +1815,95 @@
         } catch (e) {}
     }
 
-    function applyAvionicsFailureStateToDisplay(eff) {
-        ensureFailureSystemDomStyles();
+    function isMfdPhysicallyPowered(eff) {
+        if (eff && eff.gdu2Fail) return false;
+        if (failureRuntime.realMfdPowerOn === false) return false;
+        try {
+            if (typeof SimVar !== 'undefined') {
+                const av1 = Number(SimVar.GetSimVarValue('CIRCUIT AVIONICS ON:1', 'Bool') || 0);
+                const av2 = Number(SimVar.GetSimVarValue('CIRCUIT AVIONICS ON:2', 'Bool') || 0);
+                const mainVolt = Number(SimVar.GetSimVarValue('ELECTRICAL MAIN BUS VOLTAGE', 'Volts') || 0);
+                if (av2 > 0) {
+                    failureRuntime.everSawAvionicsBus2On = true;
+                    return true;
+                }
+                if (av1 > 0 && av2 === 0 && (failureRuntime.everSawAvionicsBus2On || failureRuntime.realMfdPowerOn !== true)) {
+                    return false;
+                }
+                if (mainVolt > 0 && mainVolt < 5) {
+                    return false;
+                }
+            }
+        } catch (e) {}
+        return true;
+    }
 
-        // Update pitot/static lock snapshots before anything else
+    function applyAvionicsFailureStateToDisplay(eff) {
+        // Update pitot/static lock snapshots before anything else (fallback to rawIndAltFt if rawPressAltFt is 0)
         if (eff.pitotBlocked && !failureRuntime.pitotLocked) {
             failureRuntime.pitotLocked = true;
             failureRuntime.pitotLockIasKts = failureRuntime.rawIasKts;
-            failureRuntime.pitotLockPressAltFt = failureRuntime.rawPressAltFt;
+            failureRuntime.pitotLockPressAltFt = failureRuntime.rawPressAltFt || failureRuntime.rawIndAltFt;
         } else if (!eff.pitotBlocked) {
             failureRuntime.pitotLocked = false;
         }
         if (eff.staticBlocked && !failureRuntime.staticLocked) {
             failureRuntime.staticLocked = true;
             failureRuntime.staticLockIndAltFt = failureRuntime.rawIndAltFt;
-            failureRuntime.staticLockPressAltFt = failureRuntime.rawPressAltFt;
+            failureRuntime.staticLockPressAltFt = failureRuntime.rawPressAltFt || failureRuntime.rawIndAltFt;
         } else if (!eff.staticBlocked) {
             failureRuntime.staticLocked = false;
         }
 
-        // Enforce AP servo / sensor disconnects on every tick
-        enforceAutopilotFailureLimits(eff);
+        const hasModLruOrExtraFail = Boolean(
+            eff.hasModLruOrExtraFail !== undefined
+                ? eff.hasModLruOrExtraFail
+                : (eff.rawLruMask !== 0 || (eff.rawExtraMask & ~FAIL_EXTRA_BIT.DISPLAY_BACKUP) !== 0 || eff.hasLegacyModFail)
+        );
+        const hasRevNeed = Boolean(
+            eff.reversionaryActive || eff.pfdReversionary || eff.mfdReversionary || eff.displayBackup ||
+            failureRuntime.pfdReversionaryActive || failureRuntime.mfdReversionaryActive
+        );
 
-        // Publish telemetry L:Vars for external Instructor Station
-        const expectedAlerts = buildExpectedSystemAlerts(eff);
-        safeSetSimVar('L:WTG1000_EFFECTIVE_LRU_MASK', 'Number', eff.effectiveLruMask);
-        safeSetSimVar('L:WTG1000_ACTIVE_ALERT_COUNT', 'Number', expectedAlerts.length);
-        safeSetSimVar('L:WTG1000_GPS_DR_ACTIVE', 'Number', eff.drMode ? 1 : 0);
-        safeSetSimVar('L:WTG1000_GPS_LOI_ACTIVE', 'Number', eff.gpsLoi ? 1 : 0);
-        safeSetSimVar('L:WTG1000_REVERSIONARY_ACTIVE', 'Number', eff.displayBackup ? 1 : 0);
+        // Publish telemetry L:Vars for external Instructor Station (only when values actually change)
+        const expectedAlerts = (hasModLruOrExtraFail || failureRuntime.hasEverAppliedFailure || eff.effectiveLruMask !== 0)
+            ? buildExpectedSystemAlerts(eff)
+            : [];
+        setFailureTelemetrySimVar('L:WTG1000_EFFECTIVE_LRU_MASK', 'Number', eff.effectiveLruMask);
+        setFailureTelemetrySimVar('L:WTG1000_ACTIVE_ALERT_COUNT', 'Number', expectedAlerts.length);
+        setFailureTelemetrySimVar('L:WTG1000_GPS_DR_ACTIVE', 'Number', eff.drMode ? 1 : 0);
+        setFailureTelemetrySimVar('L:WTG1000_GPS_LOI_ACTIVE', 'Number', eff.gpsLoi ? 1 : 0);
+        setFailureTelemetrySimVar('L:WTG1000_REVERSIONARY_ACTIVE', 'Number', eff.displayBackup ? 1 : 0);
 
-        // Handle GPS INTEG OK 5-second window on recovery from GPS LOI (Table 2-4, p. 69)
-        const nowMs = Date.now();
-        if (eff.gpsLoi) {
-            failureRuntime.wasGpsLoi = true;
-            failureRuntime.gpsIntegOkUntilMs = 0;
-        } else if (failureRuntime.wasGpsLoi) {
-            failureRuntime.wasGpsLoi = false;
-            failureRuntime.gpsIntegOkUntilMs = nowMs + 5000;
+        // Normal-flight zero-side-effect guard: when NO mod failures and NO reversionary override are active
+        // AND the engine has never injected a mod failure, leave stock Cold & Dark warm-up Red-Xs,
+        // native GPS LOI / GPS INTEG OK, and native MSFS circuit-breaker failures 100% untouched!
+        if (!hasModLruOrExtraFail && !failureRuntime.hasEverAppliedFailure && !hasRevNeed) {
+            return;
         }
-        const showGpsIntegOk = !eff.gpsLoi && nowMs < failureRuntime.gpsIntegOkUntilMs;
+
+        ensureFailureSystemDomStyles();
+
+        if (hasModLruOrExtraFail) {
+            failureRuntime.hasEverAppliedFailure = true;
+            // Enforce AP servo / sensor disconnects on every tick while a mod failure is active
+            enforceAutopilotFailureLimits(eff);
+        }
+
+        const runFailureBusAndDom = Boolean(hasModLruOrExtraFail || failureRuntime.hasEverAppliedFailure);
+
+        // Handle GPS INTEG OK 5-second window on recovery from mod-injected GPS LOI (Table 2-4, p. 69)
+        const nowMs = Date.now();
+        if (runFailureBusAndDom) {
+            if (eff.gpsLoi) {
+                failureRuntime.wasGpsLoi = true;
+                failureRuntime.gpsIntegOkUntilMs = 0;
+            } else if (failureRuntime.wasGpsLoi) {
+                failureRuntime.wasGpsLoi = false;
+                failureRuntime.gpsIntegOkUntilMs = nowMs + 5000;
+            }
+        }
+        const showGpsIntegOk = runFailureBusAndDom && !eff.gpsLoi && nowMs < failureRuntime.gpsIntegOkUntilMs;
 
         const sig = [
             eff.effectiveLruMask, eff.rawExtraMask, eff.displayBackup ? 1 : 0,
@@ -1542,59 +1926,71 @@
         const pub = (bus && typeof bus.getPublisher === 'function') ? bus.getPublisher() : null;
 
         if (pub) {
-            // 1. ADC & Airspeed/Altitude/Temp data-valid topics
-            const desiredAdc = eff.gdc1Fail ? 'Failed' : 'On';
-            pubSystemStateIfChanged(pub, 'adc', 'adc_state', 1, desiredAdc);
-            pubSystemStateIfChanged(pub, 'adc1', 'adc_state_1', 1, desiredAdc);
-            try {
-                pub.pub('adc_airspeed_data_valid_1', !eff.iasInvalid, false, true);
-                pub.pub('adc_altitude_data_valid_1', !eff.altInvalid, false, true);
-                pub.pub('adc_temperature_data_valid_1', !eff.oatInvalid && !eff.tasInvalid, false, true);
-            } catch (e) {}
+            if (runFailureBusAndDom) {
+                // 1. ADC & Airspeed/Altitude/Temp data-valid topics
+                const desiredAdc = eff.gdc1Fail ? 'Failed' : 'On';
+                pubSystemStateIfChanged(pub, 'adc', 'adc_state', 1, desiredAdc);
+                pubSystemStateIfChanged(pub, 'adc1', 'adc_state_1', 1, desiredAdc);
+                try {
+                    pub.pub('adc_airspeed_data_valid_1', !eff.iasInvalid, false, true);
+                    pub.pub('adc_altitude_data_valid_1', !eff.altInvalid, false, true);
+                    pub.pub('adc_temperature_data_valid_1', !eff.oatInvalid && !eff.tasInvalid, false, true);
+                } catch (e) {}
 
-            // 2. AHRS & Magnetometer (Note: keep ahrs_state 'On' when ONLY GMU1 fails so Attitude stays valid!)
-            const desiredAhrs = eff.attInvalid ? 'Failed' : (eff.attAligning ? 'Initializing' : 'On');
-            pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, desiredAhrs);
-            pubSystemStateIfChanged(pub, 'mag', 'magnetometer_state', 1, eff.gmu1Fail ? 'Failed' : 'On');
-            if (eff.gmu1Fail && desiredAhrs === 'On') {
-                // Stock AHRSSystem sets ahrs_state='Failed' when magnetometer_state!='On'; immediately restore ahrs_state='On'!
-                failureRuntime.lastBusStates.ahrs = 'Failed';
-                pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, 'On');
-            }
-
-            // 3. GIA1 / GIA2, GEA1, GTX1 (only assert GIA1/2 bus overrides from our Instructor Station mask so native aircraft CBs are never overwritten)
-            pubSystemStateIfChanged(pub, 'gia1', 'avionicscomputer_state_1', 1, eff.injectedGia1Fail ? 'Failed' : 'On');
-            pubSystemStateIfChanged(pub, 'gia2', 'avionicscomputer_state_2', 2, eff.injectedGia2Fail ? 'Failed' : 'On');
-            pubSystemStateIfChanged(pub, 'gea1', 'engineairframe_state', 1, eff.gea1Fail ? 'Failed' : 'On');
-            pubSystemStateIfChanged(pub, 'xpdr', 'transponder_state', 1, eff.gtx1Fail ? 'Failed' : 'On');
-
-            // 4. Synchronize PFD & MFD Reversionary Alerts Window & Flashing Alerts Softkey
-            if (failureRuntime.isPfd || failureRuntime.isMfd) {
-                const nextMap = {};
-                for (let i = 0; i < expectedAlerts.length; i++) {
-                    const a = expectedAlerts[i];
-                    nextMap[a.key] = a;
-                    if (!failureRuntime.activeAlertKeys[a.key]) {
-                        failureRuntime.activeAlertKeys[a.key] = true;
-                        try {
-                            pub.pub('alerts_push', { key: a.key, title: a.title, message: a.message }, true, false);
-                        } catch (e) {}
-                    }
+                // 2. AHRS & Magnetometer (keep ahrs_state 'On' when ONLY GMU1 fails AND on GMU1 recovery so healthy Attitude never resets into 45s align!)
+                const desiredAhrs = eff.attInvalid ? 'Failed' : (eff.attAligning ? 'Initializing' : 'On');
+                const gmu1JustRecovered = failureRuntime.wasGmu1Fail && !eff.gmu1Fail && desiredAhrs === 'On';
+                failureRuntime.wasGmu1Fail = Boolean(eff.gmu1Fail);
+                if (gmu1JustRecovered) {
+                    failureRuntime.gmu1RecoveryGuardUntilMs = nowMs + 3000;
                 }
-                const oldKeys = Object.keys(failureRuntime.activeAlertKeys);
-                for (let i = 0; i < oldKeys.length; i++) {
-                    const ok = oldKeys[i];
-                    if (!nextMap[ok]) {
-                        delete failureRuntime.activeAlertKeys[ok];
-                        try {
-                            pub.pub('alerts_remove', ok, true, false);
-                        } catch (e) {}
+                pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, desiredAhrs);
+                pubSystemStateIfChanged(pub, 'mag', 'magnetometer_state', 1, eff.gmu1Fail ? 'Failed' : 'On');
+                if ((eff.gmu1Fail || gmu1JustRecovered) && desiredAhrs === 'On') {
+                    // Stock AHRSSystem sets ahrs_state='Failed' when magnetometer_state!='On' and 'Initializing' on Mag recovery;
+                    // immediately restore ahrs_state='On'!
+                    failureRuntime.lastBusStates.ahrs = gmu1JustRecovered ? 'Initializing' : 'Failed';
+                    pubSystemStateIfChanged(pub, 'ahrs', 'ahrs_state', 1, 'On');
+                }
+
+                // 3. GIA1 / GIA2, GEA1, GTX1 (only assert GIA1/2 bus overrides from our Instructor Station mask so native aircraft CBs are never overwritten)
+                pubSystemStateIfChanged(pub, 'gia1', 'avionicscomputer_state_1', 1, eff.injectedGia1Fail ? 'Failed' : 'On');
+                pubSystemStateIfChanged(pub, 'gia2', 'avionicscomputer_state_2', 2, eff.injectedGia2Fail ? 'Failed' : 'On');
+                pubSystemStateIfChanged(pub, 'gea1', 'engineairframe_state', 1, eff.gea1Fail ? 'Failed' : 'On');
+                pubSystemStateIfChanged(pub, 'xpdr', 'transponder_state', 1, eff.gtx1Fail ? 'Failed' : 'On');
+
+                // 4. Synchronize PFD & MFD Reversionary Alerts Window & Flashing Alerts Softkey (local publish per display to prevent duplicate cross-bus bouncing)
+                if (failureRuntime.isPfd || failureRuntime.isMfd) {
+                    const nextMap = {};
+                    for (let i = 0; i < expectedAlerts.length; i++) {
+                        const a = expectedAlerts[i];
+                        nextMap[a.key] = a;
+                        if (!failureRuntime.activeAlertKeys[a.key]) {
+                            failureRuntime.activeAlertKeys[a.key] = true;
+                            try {
+                                pub.pub('alerts_push', { key: a.key, title: a.title, message: a.message }, false, false);
+                            } catch (e) {}
+                        }
+                    }
+                    const oldKeys = Object.keys(failureRuntime.activeAlertKeys);
+                    for (let i = 0; i < oldKeys.length; i++) {
+                        const ok = oldKeys[i];
+                        if (!nextMap[ok]) {
+                            delete failureRuntime.activeAlertKeys[ok];
+                            try {
+                                pub.pub('alerts_remove', ok, false, false);
+                            } catch (e) {}
+                        }
                     }
                 }
             }
 
             // 5. PFD Reversionary Mode (manual DISPLAY BACKUP pressed while PFD is operative)
             if (failureRuntime.isPfd && typeof document !== 'undefined' && document.body && eff.pfdReversionary !== failureRuntime.pfdReversionaryActive) {
+                if (failureRuntime.pfdRevSyncTimer && typeof clearTimeout === 'function') {
+                    clearTimeout(failureRuntime.pfdRevSyncTimer);
+                    failureRuntime.pfdRevSyncTimer = null;
+                }
                 failureRuntime.pfdReversionaryActive = eff.pfdReversionary;
                 const Sc = window.ScreenState || { ON: 3, REVERSIONARY: 4 };
                 const pfdInst = typeof document.querySelector === 'function' ? document.querySelector('wtg1000-pfd') : null;
@@ -1605,10 +2001,12 @@
                     if (typeof document.body.setAttribute === 'function') {
                         document.body.setAttribute('reversionary', 'true');
                     }
+                    failureRuntime.applyingBusGuard = true;
                     try {
                         pub.pub('mfd_power_on', false, false, true);
                         pub.pub('vc_screen_state', { current: Sc.REVERSIONARY || 4, previous: Sc.ON || 3 }, false, true);
                     } catch (e) {}
+                    failureRuntime.applyingBusGuard = false;
                     try {
                         if (pfdInst && pfdInst.eisXmlLogicHost && typeof pfdInst.eisXmlLogicHost.setIsPaused === 'function') {
                             pfdInst.eisXmlLogicHost.setIsPaused(false);
@@ -1617,147 +2015,264 @@
                         if (pfdTemp && pfdTemp.classList) pfdTemp.classList.add('reversionary');
                         if (pfdInset && pfdInset.classList) pfdInset.classList.add('reversionary');
                     } catch (e) {}
-                } else {
-                    if (typeof document.body.removeAttribute === 'function') {
-                        document.body.removeAttribute('reversionary');
+                    if (typeof setTimeout === 'function') {
+                        failureRuntime.pfdRevSyncTimer = setTimeout(function () {
+                            failureRuntime.pfdRevSyncTimer = null;
+                            if (!failureRuntime.pfdReversionaryActive) return;
+                            try {
+                                const eisNow = document.querySelector('.eis');
+                                const tempNow = document.querySelector('.bip-temp-box');
+                                const insetNow = document.querySelector('.map-inset');
+                                if (eisNow && eisNow.classList) eisNow.classList.remove('hidden');
+                                if (tempNow && tempNow.classList) tempNow.classList.add('reversionary');
+                                if (insetNow && insetNow.classList) insetNow.classList.add('reversionary');
+                            } catch (e) {}
+                        }, 1100);
                     }
-                    try {
-                        pub.pub('mfd_power_on', true, false, true);
-                        pub.pub('vc_screen_state', { current: Sc.ON || 3, previous: Sc.REVERSIONARY || 4 }, false, true);
-                    } catch (e) {}
-                    try {
-                        if (pfdInst && pfdInst.eisXmlLogicHost && typeof pfdInst.eisXmlLogicHost.setIsPaused === 'function') {
-                            pfdInst.eisXmlLogicHost.setIsPaused(true);
+                } else {
+                    const mfdPowered = isMfdPhysicallyPowered(eff);
+                    // Only assert mfd_power_on=true and hide PFD EIS if MFD is physically powered (e.g. Avionics Bus 2 ON)!
+                    if (mfdPowered) {
+                        if (typeof document.body.removeAttribute === 'function') {
+                            document.body.removeAttribute('reversionary');
                         }
-                        if (pfdEis && pfdEis.classList) pfdEis.classList.add('hidden');
-                        if (pfdTemp && pfdTemp.classList) pfdTemp.classList.remove('reversionary');
-                        if (pfdInset && pfdInset.classList) pfdInset.classList.remove('reversionary');
-                    } catch (e) {}
+                        // Pop any open PFD EIS softkey submenus (engine-menu / lean-menu / system-menu / fuel-rem-menu) back to root
+                        try {
+                            const pfdMenuSys = (failureRuntime.binder && failureRuntime.binder.menuSystem) || pluginMenuSystem;
+                            if (pfdMenuSys) {
+                                const curMenu = pfdMenuSys.currentMenu && typeof pfdMenuSys.currentMenu.get === 'function' ? pfdMenuSys.currentMenu.get() : null;
+                                let inEisMenu = false;
+                                if (curMenu) {
+                                    const ctor = (curMenu.constructor && curMenu.constructor.name) ? String(curMenu.constructor.name) : '';
+                                    if (/EngineMenu|LeanMenu|SystemMenu|FuelRemMenu/i.test(ctor)) {
+                                        inEisMenu = true;
+                                    } else if (typeof pfdMenuSys.getMenu === 'function') {
+                                        const eisKeys = ['engine-menu', 'lean-menu', 'system-menu', 'fuel-rem-menu'];
+                                        for (let ek = 0; ek < eisKeys.length; ek++) {
+                                            if (pfdMenuSys.getMenu(eisKeys[ek]) === curMenu) {
+                                                inEisMenu = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (inEisMenu && typeof pfdMenuSys.clear === 'function' && typeof pfdMenuSys.pushMenu === 'function') {
+                                    pfdMenuSys.clear();
+                                    pfdMenuSys.pushMenu('root');
+                                }
+                            }
+                        } catch (e) {}
+                        failureRuntime.applyingBusGuard = true;
+                        try {
+                            const pfdMod = window.g1000nxipfd || {};
+                            const engPageVal = (pfdMod.EISPageTypes && pfdMod.EISPageTypes.Engine !== undefined) ? pfdMod.EISPageTypes.Engine : 0;
+                            pub.pub('eis_page_select', engPageVal, false, true);
+                            pub.pub('mfd_power_on', true, false, true);
+                            pub.pub('vc_screen_state', { current: Sc.ON || 3, previous: Sc.REVERSIONARY || 4 }, false, true);
+                        } catch (e) {}
+                        failureRuntime.applyingBusGuard = false;
+                        try {
+                            if (pfdInst && pfdInst.eisXmlLogicHost && typeof pfdInst.eisXmlLogicHost.setIsPaused === 'function') {
+                                pfdInst.eisXmlLogicHost.setIsPaused(true);
+                            }
+                            if (pfdEis && pfdEis.classList) pfdEis.classList.add('hidden');
+                            if (pfdTemp && pfdTemp.classList) pfdTemp.classList.remove('reversionary');
+                            if (pfdInset && pfdInset.classList) pfdInset.classList.remove('reversionary');
+                        } catch (e) {}
+                        if (typeof setTimeout === 'function') {
+                            failureRuntime.pfdRevSyncTimer = setTimeout(function () {
+                                failureRuntime.pfdRevSyncTimer = null;
+                                if (failureRuntime.pfdReversionaryActive || !isMfdPhysicallyPowered(computeEffectiveAvionicsFailureState())) return;
+                                try {
+                                    const eisNow = document.querySelector('.eis');
+                                    const tempNow = document.querySelector('.bip-temp-box');
+                                    const insetNow = document.querySelector('.map-inset');
+                                    if (eisNow && eisNow.classList) eisNow.classList.add('hidden');
+                                    if (tempNow && tempNow.classList) tempNow.classList.remove('reversionary');
+                                    if (insetNow && insetNow.classList) insetNow.classList.remove('reversionary');
+                                } catch (e) {}
+                            }, 1100);
+                        }
+                    }
                 }
             }
         }
 
-        // 6. Sync MapDataIntegrityModules (fixes single-GIA1 false NO GPS POSITION & GMU1 heading-only loss)
-        syncMapDataIntegrityModules(eff);
-
-        if (typeof document === 'undefined' || !document.body || typeof document.querySelector !== 'function') return;
-
-        // 7. DOM Instrument Red Xs & Annunciations
-        if (document.body.classList) {
-            document.body.classList.toggle('wt-dr-amber-mode', eff.drMode);
-            document.body.classList.toggle('wt-cdi-needle-hidden', eff.cdiNeedleHidden);
+        // 6. Sync MapDataIntegrityModules ONLY when mod failures are active or recovering
+        if (runFailureBusAndDom) {
+            syncMapDataIntegrityModules(eff);
         }
 
-        // Airspeed, TAS, Altimeter, VSI, OAT
-        const asEl = document.querySelector('.airspeed');
-        if (asEl) {
-            asEl.classList.toggle('data-failed', eff.iasInvalid);
-            setOrRemoveOverlay(asEl, 'wt-tas-fail-box', 'wt-redx-box', '', eff.tasInvalid && !eff.iasInvalid);
-        }
-        const altEl = document.querySelector('.altimeter');
-        if (altEl) altEl.classList.toggle('failed-instr', eff.altInvalid);
-        const vsiEl = document.querySelector('.vsi-container, .vsi');
-        if (vsiEl) vsiEl.classList.toggle('failed-instr', eff.altInvalid);
-        const oatEl = document.querySelector('.bip-temp-box');
-        if (oatEl) oatEl.classList.toggle('failed-instr', eff.oatInvalid);
-
-        // Heading-only Red X on HSI when GMU1 fails while Attitude stays valid
-        const hsiRose = document.querySelector('.hsi-rose-container');
-        if (hsiRose) hsiRose.classList.toggle('failed-instr', eff.hdgInvalid);
-        const hsiMap = document.querySelector('.hsi-map-container');
-        if (hsiMap) hsiMap.classList.toggle('failed-instr', eff.hdgInvalid);
-
-        // Granular NAV1 / NAV2 / COM1 / COM2 Red Xs & Stuck Mic TX badge
-        const qsa = typeof document.querySelectorAll === 'function' ? function (s) { return document.querySelectorAll(s); } : function () { return []; };
-        const navBoxes = qsa('.Nav1 .navcom-frequencyelement-container');
-        if (navBoxes.length >= 2) {
-            navBoxes[0].classList.toggle('failed-instr', eff.nav1Fail);
-            navBoxes[1].classList.toggle('failed-instr', eff.nav2Fail);
-        }
-        const comBoxes = qsa('.Com1 .navcom-frequencyelement-container');
-        if (comBoxes.length >= 2) {
-            comBoxes[0].classList.toggle('failed-instr', eff.com1Fail);
-            comBoxes[1].classList.toggle('failed-instr', eff.com2Fail);
-            setOrRemoveOverlay(comBoxes[0], 'wt-com1-ptt-badge', 'wt-ptt-stuck-badge', 'TX STUCK', eff.com1Ptt);
-            setOrRemoveOverlay(comBoxes[1], 'wt-com2-ptt-badge', 'wt-ptt-stuck-badge', 'TX STUCK', eff.com2Ptt);
-        }
-
-        // Bearing Pointers 1 & 2 granular source invalidation
-        const brg1El = document.querySelector('.left-brg-ptr-container');
-        if (brg1El) {
-            const b1Bad = (failureRuntime.brg1SourceType === 0 && ((failureRuntime.brg1SourceIndex === 1 && eff.nav1Fail) || (failureRuntime.brg1SourceIndex === 2 && eff.nav2Fail))) ||
-                          (failureRuntime.brg1SourceType === 1 && eff.noGpsPos);
-            brg1El.classList.toggle('failed-instr', b1Bad);
-        }
-        const brg2El = document.querySelector('.right-brg-ptr-container');
-        if (brg2El) {
-            const b2Bad = (failureRuntime.brg2SourceType === 0 && ((failureRuntime.brg2SourceIndex === 1 && eff.nav1Fail) || (failureRuntime.brg2SourceIndex === 2 && eff.nav2Fail))) ||
-                          (failureRuntime.brg2SourceType === 1 && eff.noGpsPos);
-            brg2El.classList.toggle('failed-instr', b2Bad);
-        }
-
-        // HSI GPS LOI / GPS INTEG OK / DR badge
-        const gpsMsgEl = document.querySelector('#HSI .hsi-gps-msg');
-        if (gpsMsgEl) {
-            if (eff.gpsLoi) {
-                gpsMsgEl.style.color = '#000000';
-                gpsMsgEl.style.backgroundColor = '#ffd800';
-                gpsMsgEl.textContent = 'GPS LOI';
-                gpsMsgEl.classList.remove('hidden');
-            } else if (showGpsIntegOk) {
-                gpsMsgEl.style.color = '#ffffff';
-                gpsMsgEl.style.backgroundColor = 'rgba(0, 0, 0, 0.82)';
-                gpsMsgEl.textContent = 'GPS INTEG OK';
-                gpsMsgEl.classList.remove('hidden');
-            } else {
-                gpsMsgEl.classList.add('hidden');
+        if (typeof document === 'undefined' || !document.body || typeof document.querySelector !== 'function') {
+            if (!hasModLruOrExtraFail && failureRuntime.hasEverAppliedFailure && !showGpsIntegOk) {
+                failureRuntime.hasEverAppliedFailure = false;
             }
+            return;
         }
 
-        const hsiRoot = document.getElementById('HSI');
-        setOrRemoveOverlay(hsiRoot, 'wt-hsi-dr-badge', '', 'DR', eff.drMode);
+        // 7. DOM Instrument Red Xs & Annunciations (ONLY when mod failures are active or recovering)
+        if (runFailureBusAndDom) {
+            if (document.body.classList) {
+                document.body.classList.toggle('wt-dr-amber-mode', eff.drMode);
+                document.body.classList.toggle('wt-cdi-needle-hidden', eff.cdiNeedleHidden);
+            }
 
-        // Map own-ship DR overlay on PFD Inset Map & MFD Nav Map
-        const mapEls = qsa('.nav-map-container, .pfd-insetmap-container, #Map');
-        for (let i = 0; i < mapEls.length; i++) {
-            setOrRemoveOverlay(mapEls[i], 'wt-map-dr-badge-' + i, 'wt-map-dr-badge', 'DR', eff.drMode);
+            // Airspeed, TAS, Altimeter, VSI, OAT
+            const asEl = document.querySelector('.airspeed');
+            if (asEl) {
+                asEl.classList.toggle('data-failed', eff.iasInvalid);
+                setOrRemoveOverlay(asEl, 'wt-tas-fail-box', 'wt-redx-box', '', eff.tasInvalid && !eff.iasInvalid);
+            }
+            const altEl = document.querySelector('.altimeter');
+            if (altEl) altEl.classList.toggle('failed-instr', eff.altInvalid);
+            const vsiEl = document.querySelector('.vsi-container, .vsi');
+            if (vsiEl) vsiEl.classList.toggle('failed-instr', eff.altInvalid);
+            const oatEl = document.querySelector('.bip-temp-box');
+            if (oatEl) oatEl.classList.toggle('failed-instr', eff.oatInvalid);
+
+            // Heading-only Red X on HSI when GMU1 fails while Attitude stays valid
+            const hsiRose = document.querySelector('.hsi-rose-container');
+            if (hsiRose) hsiRose.classList.toggle('failed-instr', eff.hdgInvalid);
+            const hsiMap = document.querySelector('.hsi-map-container');
+            if (hsiMap) hsiMap.classList.toggle('failed-instr', eff.hdgInvalid);
+
+            // Granular NAV1 / NAV2 / COM1 / COM2 Red Xs & Stuck Mic TX badge
+            const qsa = typeof document.querySelectorAll === 'function' ? function (s) { return document.querySelectorAll(s); } : function () { return []; };
+            const navBoxes = qsa('.Nav1 .navcom-frequencyelement-container');
+            if (navBoxes.length >= 2) {
+                navBoxes[0].classList.toggle('failed-instr', eff.nav1Fail);
+                navBoxes[1].classList.toggle('failed-instr', eff.nav2Fail);
+            }
+            const comBoxes = qsa('.Com1 .navcom-frequencyelement-container');
+            if (comBoxes.length >= 2) {
+                comBoxes[0].classList.toggle('failed-instr', eff.com1Fail);
+                comBoxes[1].classList.toggle('failed-instr', eff.com2Fail);
+                setOrRemoveOverlay(comBoxes[0], 'wt-com1-ptt-badge', 'wt-ptt-stuck-badge', 'TX STUCK', eff.com1Ptt);
+                setOrRemoveOverlay(comBoxes[1], 'wt-com2-ptt-badge', 'wt-ptt-stuck-badge', 'TX STUCK', eff.com2Ptt);
+            }
+
+            // Bearing Pointers 1 & 2 granular source invalidation
+            const brg1El = document.querySelector('.left-brg-ptr-container');
+            if (brg1El) {
+                const b1Bad = (failureRuntime.brg1SourceType === 0 && ((failureRuntime.brg1SourceIndex === 1 && eff.nav1Fail) || (failureRuntime.brg1SourceIndex === 2 && eff.nav2Fail))) ||
+                              (failureRuntime.brg1SourceType === 1 && eff.noGpsPos);
+                brg1El.classList.toggle('failed-instr', b1Bad);
+            }
+            const brg2El = document.querySelector('.right-brg-ptr-container');
+            if (brg2El) {
+                const b2Bad = (failureRuntime.brg2SourceType === 0 && ((failureRuntime.brg2SourceIndex === 1 && eff.nav1Fail) || (failureRuntime.brg2SourceIndex === 2 && eff.nav2Fail))) ||
+                              (failureRuntime.brg2SourceType === 1 && eff.noGpsPos);
+                brg2El.classList.toggle('failed-instr', b2Bad);
+            }
+
+            // HSI GPS LOI / GPS INTEG OK / DR badge
+            const gpsMsgEl = document.querySelector('#HSI .hsi-gps-msg');
+            if (gpsMsgEl) {
+                if (eff.gpsLoi) {
+                    gpsMsgEl.style.color = '#000000';
+                    gpsMsgEl.style.backgroundColor = '#ffd800';
+                    gpsMsgEl.textContent = 'GPS LOI';
+                    gpsMsgEl.classList.remove('hidden');
+                } else if (showGpsIntegOk) {
+                    gpsMsgEl.style.color = '#ffffff';
+                    gpsMsgEl.style.backgroundColor = 'rgba(0, 0, 0, 0.82)';
+                    gpsMsgEl.textContent = 'GPS INTEG OK';
+                    gpsMsgEl.classList.remove('hidden');
+                } else {
+                    gpsMsgEl.classList.add('hidden');
+                }
+            }
+
+            const hsiRoot = document.getElementById('HSI');
+            setOrRemoveOverlay(hsiRoot, 'wt-hsi-dr-badge', '', 'DR', eff.drMode);
+
+            // Map own-ship DR overlay on PFD Inset Map & MFD Nav Map
+            const rawMapEls = qsa('.mfd-navmap, .pfd-insetmap, .map-inset, .nav-map-container, .pfd-insetmap-container, #Map');
+            const mapEls = [];
+            for (let i = 0; i < rawMapEls.length; i++) {
+                const cand = rawMapEls[i];
+                let isChildOfMatched = false;
+                for (let j = 0; j < rawMapEls.length; j++) {
+                    if (i !== j && rawMapEls[j] && typeof rawMapEls[j].contains === 'function' && rawMapEls[j].contains(cand)) {
+                        isChildOfMatched = true;
+                        break;
+                    }
+                }
+                if (!isChildOfMatched) mapEls.push(cand);
+            }
+            for (let i = 0; i < mapEls.length; i++) {
+                setOrRemoveOverlay(mapEls[i], 'wt-map-dr-badge-' + i, 'wt-map-dr-badge', 'DR', eff.drMode);
+            }
+            if (!eff.drMode) {
+                const leftoverDr = qsa('.wt-map-dr-badge');
+                for (let i = 0; i < leftoverDr.length; i++) {
+                    if (leftoverDr[i] && leftoverDr[i].parentNode) leftoverDr[i].parentNode.removeChild(leftoverDr[i]);
+                }
+            }
+
+            // Attitude TAWS N/A or TAWS FAIL banner (Fig. 5-85, p. 237)
+            const attRoot = document.querySelector('.attitude-container.Horizon');
+            const tawsText = eff.tawsFail ? 'TAWS FAIL' : (eff.gpsBothFail ? 'TAWS N/A' : '');
+            setOrRemoveOverlay(attRoot, 'wt-taws-banner', '', tawsText, Boolean(tawsText) && !eff.attInvalid && !eff.attAligning);
+
+            // GMA1 Audio Panel Fail-Safe banner
+            setOrRemoveOverlay(document.body, 'wt-gma1-banner', '', 'AUDIO FAIL-SAFE: COM1 ONLY', eff.gma1Fail && (failureRuntime.isPfd || eff.mfdReversionary));
+
+            // Transponder XPDR FAIL Red X (Table 1-1, p. 12)
+            const xpdrEl = document.querySelector('.xpdr-container');
+            setOrRemoveOverlay(xpdrEl, 'wt-xpdr-fail-box', 'wt-redx-box', 'XPDR FAIL', eff.gtx1Fail);
+
+            // Vertical Deviation (GS / GP) Red X
+            const vdevEl = document.querySelector('.verticaldev-box, .vertical-deviation, .vdev-box, [class*="vertical-deviation"]');
+            const vdevFailLabel = eff.gsInhibited ? 'G/S' : (eff.gpInhibited ? 'GP' : '');
+            setOrRemoveOverlay(vdevEl, 'wt-vdev-fail-box', 'wt-redx-box', vdevFailLabel, Boolean(vdevFailLabel));
+
+            // AFCS Status Box Alert (white-on-red for AFCS/PFT/PTCH/ROLL; black-on-amber for PTRM — Table 7-6, p. 369)
+            const fmaApBox = document.getElementById('CenterBarBottomMiddle');
+            const afcsBadgeClass = eff.afcsAlertBadge === 'PTRM' ? 'wt-afcs-caution' : '';
+            setOrRemoveOverlay(fmaApBox, 'wt-afcs-fail-badge', afcsBadgeClass, eff.afcsAlertBadge, Boolean(eff.afcsAlertBadge));
+
+            // GEA1 Engine Indication System (EIS) Red X Overlays (aircraft-neutral labels)
+            const eisEl = document.querySelector('.eis');
+            const eisFailHtml =
+                '<div class="wt-eis-fail-cell"><span>ENG / POWER</span><span>----</span></div>' +
+                '<div class="wt-eis-fail-cell"><span>FFLOW / OIL</span><span>---</span></div>' +
+                '<div class="wt-eis-fail-cell"><span>EGT / CHT</span><span>---</span></div>' +
+                '<div class="wt-eis-fail-cell"><span>FUEL QTY</span><span>---</span></div>' +
+                '<div class="wt-eis-fail-cell"><span>ELECTRICAL</span><span>---</span></div>';
+            setOrRemoveOverlay(eisEl, 'wt-eis-fail-overlay', '', eisFailHtml, eff.gea1Fail);
+
+            // GDU1 / GDU2 Display Blanking
+            const thisDisplayBlanked = (failureRuntime.isPfd && eff.pfdBlanked) || (failureRuntime.isMfd && eff.mfdBlanked);
+            setOrRemoveOverlay(document.body, 'wt-gdu-poweroff-overlay', '', '', thisDisplayBlanked);
         }
 
-        // Attitude TAWS N/A or TAWS FAIL banner (Fig. 5-85, p. 237)
-        const attRoot = document.querySelector('.attitude-container.Horizon');
-        const tawsText = eff.tawsFail ? 'TAWS FAIL' : (eff.gpsBothFail ? 'TAWS N/A' : '');
-        setOrRemoveOverlay(attRoot, 'wt-taws-banner', '', tawsText, Boolean(tawsText) && !eff.attInvalid && !eff.attAligning);
+        // Native MFD Reversionary Flight Display (only latch lastStateSig if MFD reversionary sync succeeded)
+        const mfdRevSynced = syncMfdNativeReversionaryMode(eff);
+        if (mfdRevSynced === false) {
+            failureRuntime.lastStateSig = '';
+        }
 
-        // GMA1 Audio Panel Fail-Safe banner
-        setOrRemoveOverlay(document.body, 'wt-gma1-banner', '', 'AUDIO FAIL-SAFE: COM1 ONLY', eff.gma1Fail && (failureRuntime.isPfd || eff.mfdReversionary));
+        // Clear hasEverAppliedFailure once mod failure recovery (including 5s GPS INTEG OK window) has completed
+        if (!hasModLruOrExtraFail && failureRuntime.hasEverAppliedFailure && !showGpsIntegOk) {
+            failureRuntime.hasEverAppliedFailure = false;
+        }
+    }
 
-        // Transponder XPDR FAIL Red X (Table 1-1, p. 12)
-        const xpdrEl = document.querySelector('.xpdr-container');
-        setOrRemoveOverlay(xpdrEl, 'wt-xpdr-fail-box', 'wt-redx-box', 'XPDR FAIL', eff.gtx1Fail);
-
-        // Vertical Deviation (GS / GP) Red X
-        const vdevEl = document.querySelector('.vertical-deviation, .vdev-box, [class*="vertical-deviation"]');
-        const vdevFailLabel = eff.gsInhibited ? 'G/S' : (eff.gpInhibited ? 'GP' : '');
-        setOrRemoveOverlay(vdevEl, 'wt-vdev-fail-box', 'wt-redx-box', vdevFailLabel, Boolean(vdevFailLabel));
-
-        // AFCS Status Box Red Alert (PTCH, ROLL, PTRM, AFCS, PFT — Table 7-6, p. 369)
-        const fmaApBox = document.getElementById('CenterBarBottomMiddle');
-        setOrRemoveOverlay(fmaApBox, 'wt-afcs-fail-badge', '', eff.afcsAlertBadge, Boolean(eff.afcsAlertBadge));
-
-        // GEA1 Engine Indication System (EIS) Red X Overlays
-        const eisEl = document.querySelector('.eis');
-        const eisFailHtml =
-            '<div class="wt-eis-fail-cell"><span>RPM</span><span>----</span></div>' +
-            '<div class="wt-eis-fail-cell"><span>FFLOW / OIL</span><span>---</span></div>' +
-            '<div class="wt-eis-fail-cell"><span>EGT / CHT</span><span>---</span></div>' +
-            '<div class="wt-eis-fail-cell"><span>FUEL QTY</span><span>---</span></div>' +
-            '<div class="wt-eis-fail-cell"><span>VAC / ELEC</span><span>---</span></div>';
-        setOrRemoveOverlay(eisEl, 'wt-eis-fail-overlay', '', eisFailHtml, eff.gea1Fail);
-
-        // GDU1 / GDU2 Display Blanking & Native MFD Reversionary Flight Display
-        const thisDisplayBlanked = (failureRuntime.isPfd && eff.pfdBlanked) || (failureRuntime.isMfd && eff.mfdBlanked);
-        setOrRemoveOverlay(document.body, 'wt-gdu-poweroff-overlay', '', '', thisDisplayBlanked);
-        syncMfdNativeReversionaryMode(eff);
+    function onFailureEngineMenuSystemInitialized(menuSys) {
+        try {
+            if (menuSys && failureRuntime.binder && !failureRuntime.binder.menuSystem) {
+                failureRuntime.binder.menuSystem = menuSys;
+            }
+            if (failureRuntime.isMfd) {
+                const eff = computeEffectiveAvionicsFailureState();
+                if (failureRuntime.mfdRevPendingUntilMenuInit || eff.mfdReversionary) {
+                    failureRuntime.mfdRevPendingUntilMenuInit = false;
+                    failureRuntime.lastStateSig = '';
+                    applyAvionicsFailureStateToDisplay(eff);
+                }
+            }
+        } catch (e) {}
     }
 
     function installAvionicsFailureSystem(binder) {
@@ -1780,15 +2295,19 @@
                     try {
                         if (topic === 'ias' || topic === 'ias_1') {
                             failureRuntime.rawIasKts = Number(data) || 0;
+                        } else if (topic === 'tas' || topic === 'tas_1' || topic === 'indicated_tas_1' || topic === 'adc_tas_1') {
+                            failureRuntime.rawTasKts = Number(data) || 0;
                         } else if (topic === 'indicated_alt' || topic === 'indicated_alt_1') {
                             failureRuntime.rawIndAltFt = Number(data) || 0;
-                        } else if (topic === 'pressure_alt') {
+                        } else if (topic === 'pressure_alt' || topic === 'pressure_alt_1') {
                             failureRuntime.rawPressAltFt = Number(data) || 0;
                         }
                         if (failureRuntime.pitotLocked || failureRuntime.staticLocked) {
                             if (failureRuntime.staticLocked && (topic === 'indicated_alt' || topic === 'indicated_alt_1' || topic === 'adc_indicated_alt_1')) {
                                 data = failureRuntime.staticLockIndAltFt;
-                            } else if (failureRuntime.staticLocked && (topic === 'vertical_speed' || topic === 'adc_vertical_speed_1')) {
+                            } else if (failureRuntime.staticLocked && (topic === 'pressure_alt' || topic === 'pressure_alt_1' || topic === 'adc_pressure_alt_1')) {
+                                data = failureRuntime.staticLockPressAltFt;
+                            } else if (failureRuntime.staticLocked && (topic === 'vertical_speed' || topic === 'vertical_speed_1' || topic === 'adc_vertical_speed_1')) {
                                 data = 0;
                             } else if (topic === 'ias' || topic === 'ias_1' || topic === 'adc_ias_1') {
                                 data = computePitotStaticIas(
@@ -1800,6 +2319,22 @@
                                     failureRuntime.staticLocked,
                                     failureRuntime.staticLockPressAltFt
                                 );
+                            } else if (topic === 'tas' || topic === 'tas_1' || topic === 'indicated_tas_1' || topic === 'adc_tas_1') {
+                                const blockedIas = computePitotStaticIas(
+                                    failureRuntime.rawIasKts,
+                                    failureRuntime.rawPressAltFt || failureRuntime.rawIndAltFt,
+                                    failureRuntime.pitotLocked,
+                                    failureRuntime.pitotLockIasKts,
+                                    failureRuntime.pitotLockPressAltFt,
+                                    failureRuntime.staticLocked,
+                                    failureRuntime.staticLockPressAltFt
+                                );
+                                const sensedPressAlt = failureRuntime.staticLocked
+                                    ? failureRuntime.staticLockPressAltFt
+                                    : (failureRuntime.rawPressAltFt || failureRuntime.rawIndAltFt);
+                                const hClamp = Math.max(-2000, Math.min(60000, Number(sensedPressAlt) || 0));
+                                const sigma = Math.pow(Math.max(0.05, 1.0 - 6.8755856e-6 * hClamp), 4.2558797);
+                                data = Math.max(0, Math.min(550, blockedIas / Math.sqrt(sigma)));
                             }
                         }
                     } catch (e) {}
@@ -1809,6 +2344,12 @@
 
             if (bus && typeof bus.getSubscriber === 'function') {
                 const sub = bus.getSubscriber();
+                try {
+                    sub.on('mfd_power_on').handle(function (isPowered) {
+                        if (failureRuntime.applyingBusGuard) return;
+                        failureRuntime.realMfdPowerOn = Boolean(isPowered);
+                    });
+                } catch (e) {}
                 try {
                     sub.on('cdi_select').handle(function (src) {
                         if (src) {
@@ -1841,9 +2382,19 @@
 
                 // Guard against stock BasicAvionicsSystem initialization timers overwriting active failures
                 // AND observe native aircraft GIA1/GIA2 state transitions (circuit breakers / electrical failures)
-                const guardTopics = ['adc_state', 'ahrs_state', 'avionicscomputer_state_1', 'avionicscomputer_state_2', 'engineairframe_state', 'transponder_state'];
+                const guardTopicKeys = {
+                    'adc_state': ['adc', 'adc1'],
+                    'adc_state_1': ['adc1'],
+                    'ahrs_state': ['ahrs'],
+                    'magnetometer_state': ['mag'],
+                    'avionicscomputer_state_1': ['gia1'],
+                    'avionicscomputer_state_2': ['gia2'],
+                    'engineairframe_state': ['gea1'],
+                    'transponder_state': ['xpdr']
+                };
+                const guardTopics = Object.keys(guardTopicKeys);
                 for (let g = 0; g < guardTopics.length; g++) {
-                    (function (tName) {
+                    (function (tName, stateKeys) {
                         try {
                             sub.on(tName).handle(function (st) {
                                 if (failureRuntime.applyingBusGuard || !st) return;
@@ -1852,15 +2403,30 @@
                                 } else if (tName === 'avionicscomputer_state_2') {
                                     failureRuntime.extGia2State = st.current || 'On';
                                 }
+                                // Post-GMU1 recovery guard: prevent stock AHRSSystem from dropping healthy Attitude into 45s align
+                                if (tName === 'ahrs_state' && st.current === 'Initializing' && Date.now() < failureRuntime.gmu1RecoveryGuardUntilMs) {
+                                    const recEff = computeEffectiveAvionicsFailureState();
+                                    if (!recEff.grs1Fail && !recEff.attInvalid && !recEff.attAligning) {
+                                        failureRuntime.lastBusStates.ahrs = 'Initializing';
+                                        const p = failureRuntime.bus && typeof failureRuntime.bus.getPublisher === 'function' ? failureRuntime.bus.getPublisher() : null;
+                                        if (p) {
+                                            pubSystemStateIfChanged(p, 'ahrs', 'ahrs_state', 1, 'On');
+                                        }
+                                        return;
+                                    }
+                                }
                                 if (st.current === 'Off') return;
                                 const eff = computeEffectiveAvionicsFailureState();
-                                if (eff.rawLruMask !== 0 || eff.rawExtraMask !== 0) {
+                                if (eff.hasModLruOrExtraFail) {
+                                    for (let k = 0; k < stateKeys.length; k++) {
+                                        failureRuntime.lastBusStates[stateKeys[k]] = st.current || 'On';
+                                    }
                                     failureRuntime.lastStateSig = '';
                                     applyAvionicsFailureStateToDisplay(eff);
                                 }
                             });
                         } catch (e) {}
-                    })(guardTopics[g]);
+                    })(guardTopics[g], guardTopicKeys[guardTopics[g]]);
                 }
             }
 
@@ -1875,7 +2441,7 @@
             if (typeof setInterval === 'function') {
                 setInterval(function () {
                     try {
-                        applyAvionicsFailureStateToDisplay(computeEffectiveAvionicsFailureState());
+                        applyAvionicsFailureStateToDisplay(computeEffectiveAvionicsFailureState({ _isPollTick: true }));
                         publishLiveReversionaryDomTelemetry();
                         pollInstructorStationFmsBridge();
                     } catch (e) {}
@@ -1883,8 +2449,11 @@
             }
             if (typeof setTimeout === 'function') {
                 setTimeout(function () {
-                    failureRuntime.lastStateSig = '';
-                    applyAvionicsFailureStateToDisplay(computeEffectiveAvionicsFailureState());
+                    const eff = computeEffectiveAvionicsFailureState();
+                    if (eff.hasModFailureOrOverride || failureRuntime.hasEverAppliedFailure) {
+                        failureRuntime.lastStateSig = '';
+                        applyAvionicsFailureStateToDisplay(eff);
+                    }
                 }, 1200);
             }
             applyAvionicsFailureStateToDisplay(computeEffectiveAvionicsFailureState());
@@ -2121,7 +2690,6 @@
     };
 
     if (shouldInstallG1000Enhancements) {
-        installAltOuterKnobApproachSnap();
         patchMapDataIntegrityForFailures();
     }
 
