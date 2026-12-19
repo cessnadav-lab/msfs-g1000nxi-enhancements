@@ -23,7 +23,7 @@
             const model = String(SimVar.GetSimVarValue('ATC MODEL', 'string') || '');
             const atcType = String(SimVar.GetSimVarValue('ATC TYPE', 'string') || '');
             const combined = title + ' ' + model + ' ' + atcType;
-            if (!(/\bCT182T\b/i.test(combined) || (/CARENADO/i.test(combined) && /\bC?T?182T\b/i.test(combined)))) {
+            if (!(/(?:^|[^A-Z0-9])CT182T(?:[^A-Z0-9]|$)/i.test(combined) || (/CARENADO/i.test(combined) && /(?:^|[^A-Z0-9])C?T?182T(?:[^A-Z0-9]|$)/i.test(combined)))) {
                 return false;
             }
             const engCnt = Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number') || 0);
@@ -222,12 +222,12 @@
             '  <CursorText>R</CursorText>',
             '  <CursorText2>L</CursorText2>',
             '  <Minimum>0</Minimum>',
-            '  <Maximum>43.5</Maximum>',
+            '  <Maximum>40</Maximum>',
             '  <Value><Simvar name="FUEL RIGHT QUANTITY" unit="gallons"/></Value>',
             '  <Value2><Simvar name="FUEL LEFT QUANTITY" unit="gallons"/></Value2>',
             '  <ColorZone><Color>red</Color><Begin>0</Begin><End>2.5</End></ColorZone>',
             '  <ColorZone><Color>yellow</Color><Begin>2.5</Begin><End>8</End></ColorZone>',
-            '  <ColorZone><Color>green</Color><Begin>8</Begin><End>35</End></ColorZone>',
+            '  <ColorZone><Color>green</Color><Begin>8</Begin><End>40</End></ColorZone>',
             '  <GraduationLength text="True">10</GraduationLength>',
             '  <EndText>F</EndText>',
             '</Gauge>'
@@ -269,6 +269,7 @@
                 const cfg = g && (g.configuration || g);
                 if (!cfg) return true;
                 const maxV = readNumExpr(cfg.maximum);
+                if (!isNaN(maxV) && maxV < 500) return false; // Not an RPM gauge (e.g. MAN IN 0-35 inHg)
                 if (!isNaN(maxV) && maxV > 2705) return true; // C172 3000 RPM scale on SystemPage
                 if (Array.isArray(cfg.colorZones) && cfg.colorZones.length > 0) {
                     let hasBadRed = false;
@@ -302,22 +303,37 @@
             const needsFuelFix = function (g) {
                 const cfg = g && (g.configuration || g);
                 if (!cfg) return true;
+                const titleStr = String(cfg.title || '').trim();
+                if (titleStr && !/FUEL/i.test(titleStr)) return false; // Avoid non-fuel DoubleHorizontal gauges
                 const maxV = readNumExpr(cfg.maximum);
-                if (!isNaN(maxV)) return maxV < 40; // C172 30 GAL instead of 182T 43.5 GAL
+                if (!isNaN(maxV)) return maxV < 40; // C172 30 GAL instead of 182T 40 GAL scale
                 return true;
             };
 
             const replaceByIdOrType = function (pageArr, targetId, targetType, replacement, predicate) {
                 if (!Array.isArray(pageArr) || !replacement) return false;
-                for (let i = 0; i < pageArr.length; i++) {
-                    const g = pageArr[i];
-                    if (!g) continue;
-                    const cfg = g.configuration || g;
-                    const idMatch = targetId && cfg && cfg.id === targetId;
-                    const typeMatch = !idMatch && targetType && g.gaugeType === targetType;
-                    if (idMatch || typeMatch) {
+                // Pass 1: exact ID match across the entire page so an earlier gauge of the same type is never replaced.
+                if (targetId) {
+                    for (let i = 0; i < pageArr.length; i++) {
+                        const g = pageArr[i];
+                        if (!g) continue;
+                        const cfg = g.configuration || g;
+                        if (cfg && cfg.id === targetId) {
+                            if (typeof predicate === 'function' && !predicate(g)) {
+                                return false; // Upstream already fixed this exact gauge — yield cleanly
+                            }
+                            pageArr[i] = replacement;
+                            return true;
+                        }
+                    }
+                }
+                // Pass 2: gaugeType fallback ONLY if no exact ID matched; continue scanning when predicate is false.
+                if (targetType) {
+                    for (let i = 0; i < pageArr.length; i++) {
+                        const g = pageArr[i];
+                        if (!g || g.gaugeType !== targetType) continue;
                         if (typeof predicate === 'function' && !predicate(g)) {
-                            return false; // Upstream already fixed this gauge — yield cleanly
+                            continue;
                         }
                         pageArr[i] = replacement;
                         return true;
@@ -364,19 +380,36 @@
         if (!menuSystem || typeof menuSystem.getMenu !== 'function') return;
         let tabsGal = 0;
         let fullGal = 0;
-        if (baronG58EisPatched) {
+        if (isBaronG58Airframe()) {
             // Beechcraft Baron G58 usable fuel presets: 136 GAL (tabs) and 194 GAL (full usable)
             tabsGal = 136;
             fullGal = 194;
-        } else if (ct182tEisPatched || isCarenadoCT182TAirframe()) {
+        } else if (isCarenadoCT182TAirframe()) {
             // Cessna 182T / T182T usable fuel presets: 64 GAL (tabs) and 87 GAL (full usable)
             tabsGal = 64;
             fullGal = 87;
-        } else if (bonanzaG36PagesAdded) {
+        } else if (isBonanzaG36Airframe()) {
             // Beechcraft Bonanza G36: 74 GAL full usable (the G36 has no tabs preset)
             fullGal = 74;
         } else {
-            return;
+            // Fallback for headless/mock environments without airframe SimVars populated
+            let hasSimIdent = false;
+            try {
+                hasSimIdent = typeof SimVar !== 'undefined' && typeof SimVar.GetSimVarValue === 'function'
+                    && Boolean(String(SimVar.GetSimVarValue('TITLE', 'string') || '') || String(SimVar.GetSimVarValue('ATC MODEL', 'string') || ''));
+            } catch (e) {}
+            if (hasSimIdent) return;
+            if (baronG58EisPatched) {
+                tabsGal = 136;
+                fullGal = 194;
+            } else if (ct182tEisPatched) {
+                tabsGal = 64;
+                fullGal = 87;
+            } else if (bonanzaG36PagesAdded) {
+                fullGal = 74;
+            } else {
+                return;
+            }
         }
         try {
             const fuelMenu = menuSystem.getMenu('fuel-rem-menu');
@@ -396,7 +429,21 @@
                     }
                 }
             };
-            if (tabsGal > 0) setPreset(7, tabsGal);
+            if (tabsGal > 0) {
+                setPreset(7, tabsGal);
+            } else {
+                // Airframe has no tabs preset (e.g. Bonanza G36) — clear stock C172 "35 GAL" on SK7
+                if (typeof fuelMenu.removeItem === 'function') {
+                    fuelMenu.removeItem(7);
+                } else {
+                    const item7 = typeof fuelMenu.getItem === 'function' ? fuelMenu.getItem(7) : null;
+                    if (item7) {
+                        if (item7.label && typeof item7.label.set === 'function') item7.label.set('');
+                        item7.handler = undefined;
+                        if (item7.disabled && typeof item7.disabled.set === 'function') item7.disabled.set(true);
+                    }
+                }
+            }
             setPreset(8, fullGal);
         } catch (e) {}
     }
@@ -406,8 +453,9 @@
             isBaronG58Airframe: isBaronG58Airframe,
             buildBaronG58LeanAndSystemXml: buildBaronG58LeanAndSystemXml,
             ensureBaronG58EisLeanAndSystemPages: ensureBaronG58EisLeanAndSystemPages,
-            patchBaronG58FuelRemMenuPresets: patchBaronG58FuelRemMenuPresets,
+            patchBaronG58FuelRemMenuPresets: patchAirframeFuelRemMenuPresets,
             isBaronG58Patched: function () { return baronG58EisPatched; },
+            wteBuildTwinDial: typeof wteBuildTwinDial === 'function' ? wteBuildTwinDial : null,
             isCarenadoCT182TAirframe: isCarenadoCT182TAirframe,
             applyCarenadoCT182TVSpeedDefaults: applyCarenadoCT182TVSpeedDefaults,
             buildCarenadoCT182TEisReplacementXml: buildCarenadoCT182TEisReplacementXml,

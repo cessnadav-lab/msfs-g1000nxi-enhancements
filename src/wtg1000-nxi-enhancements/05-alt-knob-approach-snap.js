@@ -22,6 +22,15 @@
         return null;
     }
 
+    function getApproachDetailsValue(fms) {
+        if (!fms || !fms.approachDetails) {
+            return null;
+        }
+        return typeof fms.approachDetails.get === 'function'
+            ? fms.approachDetails.get()
+            : fms.approachDetails;
+    }
+
     function getActiveMinimumsStopFeet(fms) {
         try {
             if (typeof SimVar === 'undefined' || typeof SimVar.GetSimVarValue !== 'function') {
@@ -39,10 +48,11 @@
                 const dh = Number(SimVar.GetSimVarValue('DECISION HEIGHT', 'Feet'));
                 if (isFinite(dh) && dh > 0 && dh <= 5000) {
                     let rwyElevM = null;
-                    if (fms && fms.approachDetails && fms.approachDetails.runway
-                        && typeof fms.approachDetails.runway.elevation === 'number'
-                        && isFinite(fms.approachDetails.runway.elevation)) {
-                        rwyElevM = fms.approachDetails.runway.elevation;
+                    const details = getApproachDetailsValue(fms);
+                    if (details && details.runway
+                        && typeof details.runway.elevation === 'number'
+                        && isFinite(details.runway.elevation)) {
+                        rwyElevM = details.runway.elevation;
                     } else if (fms && typeof fms.hasPrimaryFlightPlan === 'function' && fms.hasPrimaryFlightPlan()) {
                         const plan = fms.getPrimaryFlightPlan();
                         if (plan && typeof plan.segmentsOfType === 'function') {
@@ -100,13 +110,17 @@
             if (apprSegCount === 0) {
                 return false;
             }
-            if (fms && fms.approachDetails && fms.approachDetails.isActive) {
-                return true;
-            }
-            if (typeof SimVar !== 'undefined' && typeof SimVar.GetSimVarValue === 'function') {
-                if (SimVar.GetSimVarValue('L:WTGarmin_Approach_Active', 'Bool')) {
+            // A2: Real WTG1000 Fms exposes isApproachActive on fms.flightPhase (ObjectSubject),
+            // while fms.approachDetails is an ObjectSubject (legacy/test mocks may set details.isActive).
+            if (fms && fms.flightPhase && typeof fms.flightPhase.get === 'function') {
+                const phase = fms.flightPhase.get();
+                if (phase && phase.isApproachActive) {
                     return true;
                 }
+            }
+            const details = getApproachDetailsValue(fms);
+            if (details && details.isActive) {
+                return true;
             }
             const activeIdx = plan.activeLateralLeg;
             if (typeof activeIdx === 'number' && activeIdx >= 0 && activeIdx < plan.length && typeof plan.getSegmentIndex === 'function') {
@@ -147,60 +161,77 @@
     }
 
     function collectApproachStepdownStopsFeet(fms) {
-        const out = [];
+        const descentStops = [];
+        const missedStops = [];
         try {
             if (!fms || typeof fms.hasPrimaryFlightPlan !== 'function' || !fms.hasPrimaryFlightPlan()) {
-                return out;
+                return { descentStops: descentStops, missedStops: missedStops };
             }
             const plan = fms.getPrimaryFlightPlan();
             if (!isAircraftOnOrNearApproach(fms, plan)) {
-                return out;
+                return { descentStops: descentStops, missedStops: missedStops };
             }
             const Lt = sdk.LegType || {};
             const Art = sdk.AltitudeRestrictionType || {};
             const Unused = Art.Unused !== undefined ? Art.Unused : 0;
             const Between = Art.Between !== undefined ? Art.Between : 4;
             const missedFlag = (sdk.LegDefinitionFlags && sdk.LegDefinitionFlags.MissedApproach) ? sdk.LegDefinitionFlags.MissedApproach : 2;
-            const seen = new Set();
+            const mapFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.MAP) ? sdk.FixTypeFlags.MAP : 4;
+            const fafFlag = (sdk.FixTypeFlags && sdk.FixTypeFlags.FAF) ? sdk.FixTypeFlags.FAF : 8;
+            const seenDescent = new Set();
+            const seenMissed = new Set();
 
-            const addMetersAsFeet = function (meters) {
+            const addMetersAsFeet = function (meters, targetArr, targetSeen) {
                 if (typeof meters !== 'number' || !isFinite(meters) || meters <= -400) {
                     return;
                 }
-                const ft = Math.round(sdk.UnitType.METER.convertTo(meters, sdk.UnitType.FOOT));
+                const ft = Math.round(
+                    (sdk.UnitType && sdk.UnitType.METER && typeof sdk.UnitType.METER.convertTo === 'function' && sdk.UnitType.FOOT)
+                        ? sdk.UnitType.METER.convertTo(meters, sdk.UnitType.FOOT)
+                        : (meters * 3.280839895)
+                );
                 if (ft === 0 && Math.abs(meters) < 0.01) {
                     return;
                 }
-                if (ft >= -1000 && ft <= 50000 && !seen.has(ft)) {
-                    seen.add(ft);
-                    out.push(ft);
+                if (ft >= -1000 && ft <= 50000 && !targetSeen.has(ft)) {
+                    targetSeen.add(ft);
+                    targetArr.push(ft);
                 }
             };
 
             for (const seg of plan.segmentsOfType(sdk.FlightPlanSegmentType.Approach)) {
                 if (!seg || !Array.isArray(seg.legs)) continue;
+                let seenMapOrRwy = false;
+                let seenFaf = false;
                 for (let i = 0; i < seg.legs.length; i++) {
                     const legDef = seg.legs[i];
                     if (!legDef || !legDef.leg) continue;
                     const lType = legDef.leg.type;
-                    if (lType === Lt.Discontinuity || lType === Lt.ThruDiscontinuity) continue;
+                    if (lType !== undefined && (lType === Lt.Discontinuity || lType === Lt.ThruDiscontinuity)) continue;
 
-                    const isMissed = ((legDef.flags || 0) & missedFlag) === missedFlag;
+                    const isMissedFlag = ((legDef.flags || 0) & missedFlag) === missedFlag;
+                    const fixTypeFlags = legDef.leg.fixTypeFlags || 0;
+                    const isMapLeg = (fixTypeFlags & mapFlag) === mapFlag;
+                    const isFafLeg = (fixTypeFlags & fafFlag) === fafFlag;
                     const fixIcao = legDef.leg.fixIcao ? String(legDef.leg.fixIcao) : '';
                     const isRwyFac = fixIcao.charAt(0) === 'R';
                     const isRwyName = !!(legDef.name && /^RW\d{1,2}[LCRW]?$/i.test(String(legDef.name).trim()));
-                    // Skip runway threshold TCH leg (rwyElev + 50 ft); Minimums provides the MDA/DA stop
+                    const isMissed = isMissedFlag || seenMapOrRwy;
+
+                    // Skip runway threshold TCH leg (rwyElev + 50 ft); Minimums provides the MDA/DA stop.
+                    // Any legs following the runway/MAP belong to the missed approach.
                     if (!isMissed && (isRwyFac || isRwyName)) {
+                        seenMapOrRwy = true;
                         continue;
                     }
                     // Skip initial missed-approach 400-ft-AGL turn-trigger leg (CA/VA/FA) when followed by a higher missed-approach climb altitude
-                    if (isMissed && (lType === Lt.CA || lType === Lt.VA || lType === Lt.FA)) {
+                    if (isMissed && lType !== undefined && (lType === Lt.CA || lType === Lt.VA || lType === Lt.FA)) {
                         const curHasVd = legDef.verticalData && legDef.verticalData.altDesc !== undefined && legDef.verticalData.altDesc !== Unused;
                         const curM = curHasVd ? legDef.verticalData.altitude1 : (legDef.leg.altitude1 || 0);
                         let hasHigherMissed = false;
                         for (let k = i + 1; k < seg.legs.length; k++) {
                             const nxt = seg.legs[k];
-                            if (!nxt || !nxt.leg || (((nxt.flags || 0) & missedFlag) !== missedFlag)) continue;
+                            if (!nxt || !nxt.leg || ((((nxt.flags || 0) & missedFlag) !== missedFlag) && !seenMapOrRwy)) continue;
                             const nxtHasVd = nxt.verticalData && nxt.verticalData.altDesc !== undefined && nxt.verticalData.altDesc !== Unused;
                             const nxtM = nxtHasVd ? nxt.verticalData.altitude1 : (nxt.leg.altitude1 || 0);
                             if (nxtM > curM + 10) {
@@ -216,27 +247,50 @@
                     let altDesc = Unused;
                     let a1 = 0;
                     let a2 = 0;
-                    if (legDef.verticalData && legDef.verticalData.altDesc !== undefined && legDef.verticalData.altDesc !== Unused) {
+                    const hasVerticalData = !!(legDef.verticalData && legDef.verticalData.altDesc !== undefined);
+                    if (hasVerticalData && legDef.verticalData.altDesc !== Unused) {
                         altDesc = legDef.verticalData.altDesc;
                         a1 = legDef.verticalData.altitude1;
                         a2 = legDef.verticalData.altitude2;
-                    } else if (legDef.leg.altDesc !== undefined && legDef.leg.altDesc !== Unused) {
-                        altDesc = legDef.leg.altDesc;
-                        a1 = legDef.leg.altitude1;
-                        a2 = legDef.leg.altitude2;
+                    } else if (!hasVerticalData) {
+                        // Raw/unpopulated leg without verticalData -> use published procedure altitude
+                        if (legDef.leg.altDesc !== undefined && legDef.leg.altDesc !== Unused) {
+                            altDesc = legDef.leg.altDesc;
+                            a1 = legDef.leg.altitude1;
+                            a2 = legDef.leg.altitude2;
+                        }
+                    } else if (legDef.verticalData.isUserConstraint !== true && (seenFaf || isMissed)) {
+                        // A5: Respect pilot-deleted pre-FAF/FAF constraints (verticalData.altDesc === Unused),
+                        // while still reading published post-FAF stepdowns & missed-approach climb altitudes
+                        // that stock simple VNAV leaves undesignated (verticalData.altDesc === Unused).
+                        if (legDef.leg.altDesc !== undefined && legDef.leg.altDesc !== Unused) {
+                            altDesc = legDef.leg.altDesc;
+                            a1 = legDef.leg.altitude1;
+                            a2 = legDef.leg.altitude2;
+                        }
                     }
 
                     if (altDesc !== Unused) {
-                        addMetersAsFeet(a1);
+                        const targetArr = isMissed ? missedStops : descentStops;
+                        const targetSeen = isMissed ? seenMissed : seenDescent;
+                        addMetersAsFeet(a1, targetArr, targetSeen);
                         if (altDesc === Between) {
-                            addMetersAsFeet(a2);
+                            addMetersAsFeet(a2, targetArr, targetSeen);
                         }
+                    }
+
+                    if (isFafLeg) {
+                        seenFaf = true;
+                    }
+                    if (isMapLeg) {
+                        seenMapOrRwy = true;
                     }
                 }
             }
-            out.sort(function (a, b) { return a - b; });
+            descentStops.sort(function (a, b) { return a - b; });
+            missedStops.sort(function (a, b) { return a - b; });
         } catch (e) {}
-        return out;
+        return { descentStops: descentStops, missedStops: missedStops };
     }
 
     function installAltOuterKnobApproachSnap() {
@@ -255,21 +309,116 @@
             proto.__wtg1000AltSnapPatched = true;
 
             proto.changeSelectedAltitude = function (startValue, delta, useLargeIncrement) {
+                // A6: Delegate delta === 0 directly to stock (preserves MSFS 2024 initOnInput / no-op behavior)
                 if (!delta) {
-                    return;
+                    return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
                 }
                 if (useLargeIncrement === undefined) {
                     useLargeIncrement = false;
                 }
-                const isMetric = !!(this.altimeterMetricSetting && this.altimeterMetricSetting.value === true);
-                if (isMetric) {
-                    return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
-                }
+                // A6: Strict large-increment check so MSFS 2024 DynamicSmall enum values (e.g. 2 / 'DynamicSmall')
+                // are never misclassified as 1,000-ft outer-knob rotation.
+                const isLarge = (typeof useLargeIncrement === 'boolean')
+                    ? useLargeIncrement
+                    : (useLargeIncrement === 1 || useLargeIncrement === 'Large');
+                const dirSign = delta > 0 ? 1 : -1;
 
+                const isMetric = !!(this.altimeterMetricSetting && this.altimeterMetricSetting.value === true);
                 const fms = resolveActiveFmsForAltSnap();
                 const minStop = getActiveMinimumsStopFeet(fms);
-                const apprStops = collectApproachStepdownStopsFeet(fms);
-                safeSetSimVar('L:WTG1000_ALT_STOP_COUNT', 'Number', apprStops.length + (minStop !== null ? 1 : 0));
+
+                // A5: In metric mode, still support BARO/RA minimums snapping (only delegate early when no minimums active)
+                if (isMetric) {
+                    if (minStop === null) {
+                        return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
+                    }
+                    const minM = typeof this.minValueMetric === 'number' ? this.minValueMetric : -300;
+                    const maxM = typeof this.maxValueMetric === 'number' ? this.maxValueMetric : 15250;
+                    const incrSmallM = typeof this.incrSmallMetric === 'number' && this.incrSmallMetric > 0 ? this.incrSmallMetric : 50;
+                    const incrLargeM = typeof this.incrLargeMetric === 'number' && this.incrLargeMetric > 0 ? this.incrLargeMetric : 500;
+                    const lockAltM = this.lockAltToStepOnIncrMetric !== false;
+                    const ftToM = function (ft) {
+                        return (sdk.UnitType && sdk.UnitType.FOOT && typeof sdk.UnitType.FOOT.convertTo === 'function' && sdk.UnitType.METER)
+                            ? sdk.UnitType.FOOT.convertTo(ft, sdk.UnitType.METER)
+                            : ft * 0.3048;
+                    };
+                    const mToFt = function (m) {
+                        return (sdk.UnitType && sdk.UnitType.METER && typeof sdk.UnitType.METER.convertTo === 'function' && sdk.UnitType.FOOT)
+                            ? sdk.UnitType.METER.convertTo(m, sdk.UnitType.FOOT)
+                            : m * 3.280839895;
+                    };
+                    const svM = Math.round(ftToM(startValue));
+                    const roundFuncM = dirSign > 0 ? Math.floor : Math.ceil;
+                    const effectiveLargeM = isLarge && (!lockAltM || (svM % incrSmallM === 0) || Math.abs(startValue - minStop) < 1);
+                    let targetM;
+                    if (effectiveLargeM && Math.abs(startValue - minStop) < 1) {
+                        const extraM = (Math.abs(delta) > 1) ? ((Math.abs(delta) - 1) * dirSign * incrLargeM) : 0;
+                        targetM = (dirSign > 0
+                            ? (Math.ceil((svM + 1) / incrLargeM) * incrLargeM)
+                            : (Math.floor((svM - 1) / incrLargeM) * incrLargeM)) + extraM;
+                    } else {
+                        const baseM = lockAltM ? (roundFuncM(svM / incrSmallM) * incrSmallM) : svM;
+                        targetM = baseM + delta * (effectiveLargeM ? incrLargeM : incrSmallM);
+                    }
+                    targetM = sdk.MathUtils ? sdk.MathUtils.clamp(targetM, minM, maxM) : Math.max(minM, Math.min(maxM, targetM));
+                    let valueToSetMetricFt = mToFt(targetM);
+
+                    const metricStops = new Set();
+                    if (this.stops && typeof this.stops.peek === 'function' && this.stops.length > 0) {
+                        for (let i = 0; i < this.stops.length; i++) {
+                            const s = this.stops.peek(i);
+                            if (typeof s === 'number' && isFinite(s)) {
+                                const rs = Math.round(s);
+                                if (isLarge && dirSign > 0 && Math.abs(rs - minStop) <= 1) {
+                                    continue;
+                                }
+                                metricStops.add(rs);
+                            }
+                        }
+                    }
+                    if (!isLarge || dirSign < 0) {
+                        metricStops.add(minStop);
+                    }
+                    let bestMetricStop = null;
+                    metricStops.forEach(function (s) {
+                        if (dirSign > 0) {
+                            if (s > startValue + 0.5 && (bestMetricStop === null || s < bestMetricStop)) {
+                                bestMetricStop = s;
+                            }
+                        } else {
+                            if (s < startValue - 0.5 && (bestMetricStop === null || s > bestMetricStop)) {
+                                bestMetricStop = s;
+                            }
+                        }
+                    });
+                    if (bestMetricStop !== null) {
+                        if (dirSign > 0 && bestMetricStop < valueToSetMetricFt) {
+                            valueToSetMetricFt = bestMetricStop;
+                        } else if (dirSign < 0 && bestMetricStop > valueToSetMetricFt) {
+                            valueToSetMetricFt = bestMetricStop;
+                        }
+                    }
+                    const simVarNameM = this.altitudeHoldSlotSimVar || 'AUTOPILOT ALTITUDE LOCK VAR:1';
+                    if (valueToSetMetricFt !== SimVar.GetSimVarValue(simVarNameM, sdk.SimVarValueType.Feet)) {
+                        SimVar.SetSimVarValue(simVarNameM, sdk.SimVarValueType.Feet, valueToSetMetricFt);
+                        if (this.transformSetToIncDec && this.lockDebounceTimer && typeof this.lockDebounceTimer.schedule === 'function') {
+                            const selfMgrM = this;
+                            this.isLocked = true;
+                            this.lockDebounceTimer.schedule(function () { selfMgrM.isLocked = false; }, 250);
+                        }
+                    }
+                    if (this.isInitialized === false) {
+                        if (this.publisher && typeof this.publisher.pub === 'function') {
+                            this.publisher.pub('alt_select_is_initialized', true, true, true);
+                        }
+                        this.isInitialized = true;
+                    }
+                    return;
+                }
+
+                const collectedStops = collectApproachStepdownStopsFeet(fms);
+                const descentStops = collectedStops.descentStops;
+                safeSetSimVar('L:WTG1000_ALT_STOP_COUNT', 'Number', descentStops.length + (minStop !== null ? 1 : 0));
 
                 const min = typeof this.minValue === 'number' ? this.minValue : -1000;
                 const max = typeof this.maxValue === 'number' ? this.maxValue : 50000;
@@ -281,9 +430,9 @@
                 // Delegate directly to stock AltitudeSelectManager whenever no approach/minimums stop
                 // snapping is needed (preserves native MSFS 2020/2024 initOnInput, DynamicSmall accel,
                 // custom stops, and alt_select_is_initialized behavior across all aircraft, e.g. COWS DA42).
-                const needsCustomSnap = (useLargeIncrement && apprStops.length > 0)
+                const needsCustomSnap = (isLarge && descentStops.length > 0)
                     || minStop !== null
-                    || (useLargeIncrement && lockAlt && (sv % incrSmall !== 0));
+                    || (isLarge && lockAlt && (sv % incrSmall !== 0));
                 if (!needsCustomSnap) {
                     return origChangeSelectedAltitude.call(this, startValue, delta, useLargeIncrement);
                 }
@@ -293,25 +442,39 @@
                     for (let i = 0; i < this.stops.length; i++) {
                         const s = this.stops.peek(i);
                         if (typeof s === 'number' && isFinite(s)) {
-                            stopSet.add(Math.round(s));
+                            const roundedStop = Math.round(s);
+                            // A4: Bypass MSFS 2024 GarminAutopilot altSelectStops minimums when turning outer knob UP
+                            if (isLarge && dirSign > 0 && minStop !== null && Math.abs(roundedStop - minStop) <= 1) {
+                                continue;
+                            }
+                            stopSet.add(roundedStop);
                         }
                     }
                 }
-                if (minStop !== null) {
+                // Real G1000 NXi behavior (A1):
+                // - Outer knob (1,000-ft) going DOWN (dirSign < 0): snaps to descent stepdowns (never missed-approach
+                //   climb altitudes), active minimums, and 1,000-ft multiples.
+                // - Outer knob (1,000-ft) going UP (dirSign > 0): approach altitudes & minimums are NOT stops — snaps
+                //   cleanly to 1,000-ft multiples when stepping off a stepdown/MDA, or preserves non-stepdown 100-ft offsets.
+                // - Inner knob (100-ft): snaps to active minimums in both directions for fine-tuning.
+                if (minStop !== null && (!isLarge || dirSign < 0)) {
                     stopSet.add(minStop);
                 }
-                if (useLargeIncrement) {
-                    for (let i = 0; i < apprStops.length; i++) {
-                        stopSet.add(apprStops[i]);
+                if (isLarge && dirSign < 0) {
+                    for (let i = 0; i < descentStops.length; i++) {
+                        stopSet.add(descentStops[i]);
                     }
                 }
 
-                const dirSign = delta > 0 ? 1 : -1;
                 let gridTarget;
-                if (useLargeIncrement) {
-                    // Never downgrade outer-knob (1000-ft) rotation to 100-ft when sitting on a non-100-multiple MDA/stepdown.
-                    // When on/near an approach (or stepping off a non-100 stop), align baseline to 1000-ft multiples interleaved with stops.
-                    if (apprStops.length > 0 || (minStop !== null && Math.abs(sv - minStop) < 1) || (lockAlt && (sv % incrSmall !== 0))) {
+                if (isLarge) {
+                    // A3: Only realign to 1,000-ft multiples when stepping OFF a non-100-ft stop (e.g. 780 -> 1000),
+                    // sitting on active minimums, or sitting on an approach descent stepdown (e.g. 2300 -> 3000 / 2000).
+                    // Valid non-stepdown 100-ft offsets (e.g. VFR/ATC 2500 or 3500) preserve their 100-ft offset!
+                    const isOnMinStop = minStop !== null && Math.abs(sv - minStop) < 1;
+                    const isOnDescentStop = descentStops.indexOf(sv) >= 0;
+                    const isOff100Grid = lockAlt && (sv % incrSmall !== 0);
+                    if (isOff100Grid || isOnMinStop || isOnDescentStop) {
                         const extraSteps = (Math.abs(delta) > 1) ? ((Math.abs(delta) - 1) * dirSign * incrLarge) : 0;
                         gridTarget = (dirSign > 0
                             ? (Math.ceil((sv + 1) / incrLarge) * incrLarge)

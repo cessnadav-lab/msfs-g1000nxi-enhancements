@@ -98,6 +98,69 @@ class MockSoftKeyMenu {
   getItem(idx) { return this.items.get(idx); }
 }
 
+class MockNavProcessor {
+  constructor(publisher) {
+    this.publisher = publisher;
+    this.cdiSourceIdx = 0;
+    this.navSources = [
+      { srcId: { type: 0, index: 1 }, _signal: 0, _valid: false, toFrom: 0, obs: 0, hasLocalizer: false, hasGlideslope: false, glideslopeAngle: 0 },
+      { srcId: { type: 0, index: 2 }, _signal: 256, _valid: true, toFrom: 1, obs: 180, hasLocalizer: false, hasGlideslope: false, glideslopeAngle: 0 },
+      { srcId: { type: 1, index: 1 }, _signal: 256, _valid: true, toFrom: 1, obs: 0, hasLocalizer: false, hasGlideslope: false, glideslopeAngle: 0 }
+    ];
+  }
+  switchCdiSrc(idx) {
+    this.cdiSourceIdx = idx;
+    const src = this.navSources[idx];
+    // Reproduces stock msfssdk bugs: skips toFrom=0 and obs=0 as falsy!
+    if (src.obs) this.publisher.publishObsHeading(src.obs, src.srcId);
+    if (src.toFrom) this.publisher.publishToFrom(src.toFrom, src.srcId);
+  }
+  initCdi() {}
+  onLocalizerCourse(course, source) {
+    for (const ns of this.navSources) {
+      if (ns.srcId == source && ns.hasLocalizer && course !== null) {
+        this.publisher.publishLocalizer({ isValid: true, course, source }, source);
+      }
+    }
+  }
+  onGlideslopeDeviation(dev, source) {
+    for (const ns of this.navSources) {
+      if (ns.srcId == source && dev !== null && ns.glideslopeAngle) {
+        this.publisher.publishGlideslope({ isValid: ns.hasGlideslope, deviation: dev, gsAngle: ns.glideslopeAngle, source }, source);
+      }
+    }
+  }
+}
+
+class MockNavIndicatorController {
+  constructor(bus) {
+    this.bus = bus;
+    this.activeSourceIndex = 0;
+    this.navStates = [
+      { source: { type: 0, index: 1 }, isLocalizer: true, toFrom: 1, hasLocalizer: true, hasGlideslope: true, deviation: 0, gsDeviation: null },
+      { source: { type: 0, index: 2 }, isLocalizer: false, toFrom: 0, hasLocalizer: false, hasGlideslope: false, deviation: 0, gsDeviation: null },
+      { source: { type: 1, index: 1 }, isLocalizer: false, toFrom: 1, hasLocalizer: false, hasGlideslope: false, deviation: 0, gsDeviation: null }
+    ];
+    let noStrVal = '';
+    this.vdiUpdates = 0;
+    this.vdiDevUpdates = 0;
+    this.displayUpdates = 0;
+    this.vdi = {
+      noStr: { get: () => noStrVal, set: (v) => { noStrVal = v; } },
+      updateSourceSensitivity: () => {
+        this.vdiUpdates++;
+        const st = this.navStates[this.activeSourceIndex];
+        noStrVal = (st && st.source.type === 0 && st.isLocalizer && !st.hasGlideslope) ? 'NO' : '';
+      },
+      updateDeviation: () => { this.vdiDevUpdates++; }
+    };
+  }
+  updateSensitivity() {}
+  updateComponentsDisplay() { this.displayUpdates++; this.updateComponentsData(); }
+  updateComponentsData() {}
+  updateVNavDisplayMode() { this.vdi.updateSourceSensitivity(); }
+}
+
 let registeredPluginClass = null;
 const sandbox = {
   console,
@@ -157,6 +220,8 @@ const sandbox = {
     AvionicsPlugin: class { constructor(binder) { this.binder = binder; } },
     registerPlugin: (cls) => { registeredPluginClass = cls; },
     AltitudeSelectManager: MockAltitudeSelectManager,
+    NavProcessor: MockNavProcessor,
+    NavSourceType: { Nav: 0, Gps: 1, Adf: 2 },
     SimVarValueType: { Feet: 'feet', Number: 'number', MHz: 'MHz', Bool: 'bool' },
     MathUtils: { clamp: (v, a, b) => Math.max(a, Math.min(b, v)) },
     FlightPlanSegmentType: { Origin: 0, Departure: 1, Enroute: 2, Arrival: 3, Approach: 4, Destination: 5 },
@@ -165,7 +230,9 @@ const sandbox = {
     AltitudeRestrictionType: { Unused: 0, At: 1, AtOrAbove: 2, AtOrBelow: 3, Between: 4 },
     UnitType: { METER: { convertTo: (m) => m * 3.280839895 }, FOOT: {} }
   },
-  garminsdk: {},
+  garminsdk: {
+    NavIndicatorController: MockNavIndicatorController
+  },
   g1000nximfd: {
     G1000AvionicsPlugin: class { constructor(binder) { this.binder = binder; } }
   }
@@ -482,6 +549,448 @@ test('issues_4_6_8_com_tx_facility_label_and_no_double_highlight_css', () => {
   // Verify no static background-color: cyan override on .highlight-select (Issue #8)
   const allCss = headChildren.map(el => el.textContent || '').join('\n');
   assert.equal(/\.highlight-select[^{]*\{[^}]*background-color\s*:\s*cyan/i.test(allCss), false);
+});
+
+test('alt_outer_knob_approach_stops_down_only_and_1000s_up', () => {
+  // Attach mock active approach on document.querySelector('wtg1000-mfd')
+  const ftToM = (ft) => ft / 3.280839895;
+  const apprSeg = {
+    segmentType: sandbox.msfssdk.FlightPlanSegmentType.Approach,
+    legs: [
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(2600) }, flags: 0, name: 'IAF01' },
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(2300) }, flags: 0, name: 'IF001' },
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(1800) }, flags: 0, name: 'FAF01' },
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(1140) }, flags: 0, name: 'SDN01' },
+      { leg: { type: 2, altDesc: 2, altitude1: ftToM(3000) }, flags: 2, name: 'MAPR1' }
+    ]
+  };
+  const mockFms = {
+    approachDetails: { isLoaded: true, isActive: true },
+    hasPrimaryFlightPlan: () => true,
+    getPrimaryFlightPlan: () => ({
+      activeLateralLeg: 0,
+      length: 5,
+      segmentsOfType: (t) => (t === sandbox.msfssdk.FlightPlanSegmentType.Approach ? [apprSeg] : [])
+    })
+  };
+  const origQs = sandbox.document.querySelector;
+  sandbox.document.querySelector = (sel) => (sel === 'wtg1000-mfd' ? { fms: mockFms } : origQs(sel));
+  try {
+    const mgr = new MockAltitudeSelectManager();
+    mgr.minValue = -1000;
+    mgr.maxValue = 50000;
+    mgr.incrSmall = 100;
+    mgr.incrLarge = 1000;
+    mgr.lockAltToStepOnIncr = true;
+    mgr.altitudeHoldSlotSimVar = 'AUTOPILOT ALTITUDE LOCK VAR:1';
+    mgr.isInitialized = true;
+    mgr.stops = { length: 0, peek: () => undefined };
+
+    simvars['L:WT_MINIMUMS_MODE'] = 1; // BARO
+    simvars['DECISION ALTITUDE MSL'] = 780;
+
+    // Scrolling DOWN (CCW) on outer knob snaps to approach stepdowns, 1000s, and BARO minimums
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 4000;
+    const ccw = [];
+    for (let i = 0; i < 9; i++) {
+      mgr.changeSelectedAltitude(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], -1, true);
+      ccw.push(simvars['AUTOPILOT ALTITUDE LOCK VAR:1']);
+    }
+    assert.deepEqual(ccw, [3000, 2600, 2300, 2000, 1800, 1140, 1000, 780, 0]);
+
+    // Scrolling UP (CW) on outer knob from 780 MDA skips all approach stops and snaps cleanly to 1000s
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 780;
+    const cwFromMin = [];
+    for (let i = 0; i < 4; i++) {
+      mgr.changeSelectedAltitude(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 1, true);
+      cwFromMin.push(simvars['AUTOPILOT ALTITUDE LOCK VAR:1']);
+    }
+    assert.deepEqual(cwFromMin, [1000, 2000, 3000, 4000]);
+
+    // Scrolling UP (CW) on outer knob from a non-1000 approach stepdown (2300) snaps to 3000 -> 4000
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 2300;
+    const cwFromStep = [];
+    for (let i = 0; i < 2; i++) {
+      mgr.changeSelectedAltitude(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 1, true);
+      cwFromStep.push(simvars['AUTOPILOT ALTITUDE LOCK VAR:1']);
+    }
+    assert.deepEqual(cwFromStep, [3000, 4000]);
+
+    // Inner (100-ft) knob still stops at BARO minimums in BOTH directions (700 -> 780 -> 800)
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 700;
+    mgr.changeSelectedAltitude(700, 1, false);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 780);
+    mgr.changeSelectedAltitude(780, 1, false);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 800);
+  } finally {
+    sandbox.document.querySelector = origQs;
+    simvars['L:WT_MINIMUMS_MODE'] = 0;
+    simvars['DECISION ALTITUDE MSL'] = 0;
+  }
+});
+
+test('map_zoom_focus_guard_prevents_mfd_range_clobber', () => {
+  const guard = sandbox.__WTG1000_MAP_ZOOM_GUARD__;
+  assert.ok(guard && typeof guard.installMapRangeFocusGuard === 'function', '__WTG1000_MAP_ZOOM_GUARD__ must be exposed');
+
+  const userSetting = { value: 12 }; // e.g. NavMap zoomed to 10 NM
+  let localRange = 12;
+
+  class MockMapRangeController {
+    setRangeIndex(index, bypassUserSetting = false) {
+      if (!bypassUserSetting) userSetting.value = index;
+      localRange = index;
+      return index;
+    }
+  }
+  class MockMapFlightPlanFocusRTRController {
+    constructor(rangeCtrl) {
+      this._active = false;
+      this.isFocusActive = { get: () => this._active };
+      this.isRangeTargetUpdatePending = false;
+      this.context = { getController: () => rangeCtrl };
+    }
+    onIsFocusActiveChanged() {}
+    onMapProjectionChanged() { this.isRangeTargetUpdatePending = true; }
+    onBeforeUpdated() {
+      if (!this.isRangeTargetUpdatePending) return;
+      this.updateRangeTargetFromFocus();
+      this.isRangeTargetUpdatePending = false;
+    }
+    updateRangeTargetFromFocus() {
+      // Stock garminsdk.js omits bypassUserSetting = true!
+      this.context.getController('range').setRangeIndex(19);
+    }
+  }
+
+  // Use real MSFS global `window.garminsdk` (not msfsGarminsdk!) so CI catches global-name mismatches
+  sandbox.garminsdk = Object.assign(sandbox.garminsdk || {}, {
+    GarminMapKeys: { Range: 'range' },
+    MapRangeController: MockMapRangeController,
+    MapFlightPlanFocusRTRController: MockMapFlightPlanFocusRTRController
+  });
+
+  assert.equal(guard.installMapRangeFocusGuard(), true);
+
+  const rangeCtrl = new MockMapRangeController();
+  const focusCtrl = new MockMapFlightPlanFocusRTRController(rangeCtrl);
+
+  // 1) Projection change while unfocused must NOT schedule or run auto-zoom
+  focusCtrl.onMapProjectionChanged(null, 1);
+  assert.equal(focusCtrl.isRangeTargetUpdatePending, false);
+  focusCtrl.onBeforeUpdated();
+  assert.equal(userSetting.value, 12, 'NavMap range setting must stay untouched when unfocused');
+
+  // 2) Pending update cleared when focus deactivates (prevents race on FPLPage close / CRSR off)
+  focusCtrl._active = true;
+  focusCtrl.isRangeTargetUpdatePending = true;
+  focusCtrl._active = false;
+  focusCtrl.onIsFocusActiveChanged(false);
+  assert.equal(focusCtrl.isRangeTargetUpdatePending, false);
+  focusCtrl.onBeforeUpdated();
+  assert.equal(userSetting.value, 12, 'Deactivated focus must never clobber NavMap range setting');
+
+  // 3) Active focus auto-zoom updates local FPL map range WITHOUT overwriting mapMfdRangeIndex user setting
+  focusCtrl._active = true;
+  focusCtrl.isRangeTargetUpdatePending = true;
+  focusCtrl.onBeforeUpdated();
+  assert.equal(localRange, 19, 'Local FPL focus map still auto-zooms when active');
+  assert.equal(userSetting.value, 12, 'Global mapMfdRangeIndex user setting must remain 12');
+
+  // 4) Manual user zoom (outside focus auto-range) still updates mapMfdRangeIndex normally
+  rangeCtrl.setRangeIndex(10);
+  assert.equal(userSetting.value, 10);
+});
+
+test('audit_v229_deep_fixes_regression_guard', () => {
+  // 1) Aircraft detection matches underscore-delimited TT:ATCCOM.AC_MODEL_BE58/BE36 and rejects non-G36 Bonanzas
+  const eisH = sandbox.__WTG1000_EIS_HELPER__;
+  const g36H = sandbox.__WTG1000_G36_HELPER__;
+  assert.ok(eisH && g36H);
+  simvars['TITLE'] = 'Custom Livery N5800';
+  simvars['ATC MODEL'] = 'TT:ATCCOM.AC_MODEL_BE58.0.text';
+  simvars['ATC TYPE'] = 'BEECH';
+  simvars['NUMBER OF ENGINES'] = 2;
+  assert.equal(eisH.isBaronG58Airframe(), true, 'AC_MODEL_BE58 must match custom Baron G58 livery');
+  assert.equal(g36H.isBonanzaG36Airframe(), false, 'Baron must not match G36');
+
+  simvars['NUMBER OF ENGINES'] = 1;
+  simvars['TITLE'] = 'Custom Livery N36AB';
+  simvars['ATC MODEL'] = 'TT:ATCCOM.AC_MODEL_BE36.0.text';
+  assert.equal(g36H.isBonanzaG36Airframe(), true, 'AC_MODEL_BE36 must match custom Bonanza G36 livery');
+
+  simvars['TITLE'] = 'Beechcraft V35 Bonanza';
+  simvars['ATC MODEL'] = 'BE35';
+  assert.equal(g36H.isBonanzaG36Airframe(), false, 'V35 Bonanza must NOT match G36');
+
+  simvars['TITLE'] = 'Beechcraft Bonanza B36TC Turbo';
+  simvars['ATC MODEL'] = 'B36TC';
+  assert.equal(g36H.isBonanzaG36Airframe(), false, 'Turbocharged B36TC must NOT match NA G36');
+
+  // 2) G36 leaning pointer hysteresis must NOT flip Cruise Climb at 2520 RPM to MPC
+  const cc1 = g36H.wteG36LeaningTarget(10000, 2520, 19.5, false, false);
+  assert.equal(cc1.show, true);
+  assert.equal(cc1.mpc, false);
+  const cc2 = g36H.wteG36LeaningTarget(10000, 2520, 19.5, true, false);
+  assert.equal(cc2.show, true);
+  assert.equal(cc2.mpc, false, 'Cruise climb at 2520 RPM must stay in CC, not flip to MPC');
+  assert.equal(cc2.target, cc1.target, 'Cruise climb target must not jump +2.0 GPH');
+  const ccLean = g36H.wteG36LeaningTarget(10000, 2520, 13.0, true, false);
+  assert.equal(ccLean.show, false, 'Leaning to 13 GPH at 2520 RPM must hide pointer');
+
+  // 3) G36 GAL REM removes C172 35 GAL SK7 even when pages were not injected (MSFS 2020)
+  simvars['TITLE'] = 'Textron Aviation Bonanza G36';
+  simvars['ATC MODEL'] = 'TT:ATCCOM.AC_MODEL_BE36.0.text';
+  const items = new Map([[7, { label: { set() {} }, handler: () => {} }], [8, { label: { set() {} }, handler: () => {} }]]);
+  let removedSk7 = false;
+  let sk8Label = '';
+  const mockFuelMenu = {
+    publisher: { publishEvent() {} },
+    getItem: (i) => items.get(i),
+    removeItem: (i) => { if (i === 7) removedSk7 = true; items.delete(i); }
+  };
+  items.get(8).label.set = (v) => { sk8Label = v; };
+  eisH.patchBaronG58FuelRemMenuPresets({ getMenu: (k) => (k === 'fuel-rem-menu' ? mockFuelMenu : null) });
+  assert.equal(removedSk7, true, 'G36 GAL REM must remove C172 35 GAL SK7');
+  assert.equal(sk8Label, '74 GAL', 'G36 GAL REM SK8 must be 74 GAL');
+
+  // 4) ALT outer knob preserves 100-ft offsets (2500 -> 3500 UP, 3500 -> 2500 DOWN) and excludes missed-approach stops going DOWN
+  const altMgr = new MockAltitudeSelectManager();
+  altMgr.minValue = -1000; altMgr.maxValue = 50000; altMgr.incrSmall = 100; altMgr.incrLarge = 1000;
+  altMgr.lockAltToStepOnIncr = true; altMgr.altitudeHoldSlotSimVar = 'AUTOPILOT ALTITUDE LOCK VAR:1';
+  const origQs = sandbox.document.querySelector;
+  const mockFms = {
+    hasPrimaryFlightPlan: () => true,
+    getPrimaryFlightPlan: () => ({
+      activeLateralLeg: 0,
+      getSegmentFromLeg: () => ({ segmentType: 3, segmentIndex: 1 }),
+      segmentsOfType: (t) => t === 3 ? [{
+        segmentIndex: 1,
+        legs: [
+          { leg: { fixIcao: 'W      FAF01', altDesc: 1, altitude1: 2300 * 0.3048 }, flags: 0 },
+          { leg: { fixIcao: 'W      MAPR1', altDesc: 1, altitude1: 4500 * 0.3048 }, flags: 4 }
+        ]
+      }] : []
+    })
+  };
+  sandbox.document.querySelector = (sel) => (sel === 'wtg1000-mfd' ? { fms: mockFms } : origQs(sel));
+  try {
+    simvars['L:WT_MINIMUMS_MODE'] = 0;
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 2500;
+    altMgr.changeSelectedAltitude(2500, 1, true);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 3500, 'Outer ALT UP from 2500 must preserve 100-ft offset -> 3500');
+    altMgr.changeSelectedAltitude(3500, -1, true);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 2500, 'Outer ALT DOWN from 3500 must preserve 100-ft offset -> 2500');
+    // Descending from 5000 must NOT snag on missed-approach 4500!
+    simvars['AUTOPILOT ALTITUDE LOCK VAR:1'] = 5000;
+    altMgr.changeSelectedAltitude(5000, -1, true);
+    assert.equal(simvars['AUTOPILOT ALTITUDE LOCK VAR:1'], 4000, 'Outer ALT DOWN must not snag on missed-approach altitude 4500');
+  } finally {
+    sandbox.document.querySelector = origQs;
+  }
+
+  // Restore neutral aircraft state
+  simvars['TITLE'] = 'Cessna Skyhawk G1000 Asobo';
+  simvars['ATC MODEL'] = 'C172';
+  simvars['ATC TYPE'] = 'CESSNA';
+});
+
+test('nearest_airport_submenu_criteria_filtering', () => {
+  const subH = sandbox.__WTG1000_SUBMENU_HELPER__;
+  assert.ok(subH && typeof subH.matchesNearestAirportCriteria === 'function', '__WTG1000_SUBMENU_HELPER__ must be exposed');
+
+  // 1) Default criteria match real G1000 NXi / stock WT G1000: Hard Only (2) + 3,000 ft
+  const def = subH.getNearestAirportCriteria();
+  assert.equal(def.minLengthFt, 3000, 'Default nearest airport min length must be 3000 ft');
+  assert.equal(def.surfaceTypes, 2, 'Default nearest airport surface mask must be Hard Only (2)');
+
+  // 2) Coherent session filters must exclude Closed, HeliportOnly (16), and Private (32)
+  let capturedClassMask = null;
+  let capturedShowClosed = null;
+  let capturedExtMinM = null;
+  subH.applyAirportSessionFilters({
+    setAirportFilter(showClosed, classMask) { capturedShowClosed = showClosed; capturedClassMask = classMask; },
+    setExtendedAirportFilters(_s, _a, _t, minM) { capturedExtMinM = minM; }
+  });
+  assert.equal(capturedShowClosed, false, 'Closed airports must be excluded');
+  assert.equal(capturedClassMask & 16, 0, 'HeliportOnly (16) must NOT be in airport classMask');
+  assert.equal(capturedClassMask & 32, 0, 'Private (32) must NOT be in airport classMask');
+  assert.equal(capturedClassMask, 2 | 4 | 8, 'classMask must match stock WT G1000 HardSurface|SoftSurface|AllWater');
+  assert.ok(capturedExtMinM >= 910 && capturedExtMinM <= 915, `Expected ~913m min runway length for 3000ft, got ${capturedExtMinM}`);
+
+  // 3) Per-facility criteria filtering (default Hard Only + 3000 ft)
+  const kpae = { icao: 'A      KPAE', airportClass: 1, runways: [{ length: 2746, surface: 4 }] }; // 9010 ft Asphalt
+  const shortHard = { icao: 'A      W10', airportClass: 1, runways: [{ length: 700, surface: 4 }] }; // 2296 ft Asphalt
+  const grassLong = { icao: 'A      GRS1', airportClass: 2, runways: [{ length: 1200, surface: 1 }] }; // 3937 ft Grass
+  const seaplane = { icao: 'A      W55', airportClass: 3, runways: [{ length: 1500, surface: 2 }] }; // 4921 ft Water
+  const heliport = { icao: 'A      WA01', airportClass: 4, runways: [] }; // HeliportOnly
+  const privStrip = { icao: 'A      2WA1', airportClass: 5, runways: [{ length: 1500, surface: 4 }] }; // Private
+
+  assert.equal(subH.matchesNearestAirportCriteria(kpae), true, 'KPAE (9010 ft asphalt) must pass default criteria');
+  assert.equal(subH.matchesNearestAirportCriteria(shortHard), false, '2296 ft paved strip must be filtered out under 3000 ft default');
+  assert.equal(subH.matchesNearestAirportCriteria(grassLong), false, 'Grass strip must be filtered out under Hard Only default');
+  assert.equal(subH.matchesNearestAirportCriteria(seaplane), false, 'Seaplane base must be filtered out under Hard Only default');
+  assert.equal(subH.matchesNearestAirportCriteria(heliport), false, 'Heliport must ALWAYS be filtered out');
+  assert.equal(subH.matchesNearestAirportCriteria(privStrip), false, 'Private strip must ALWAYS be filtered out');
+
+  // 4) Custom AUX -> System Setup criteria (e.g. Hard/Soft + 2000 ft or Water + 0 ft)
+  assert.equal(subH.matchesNearestAirportCriteria(shortHard, { minLengthFt: 2000, surfaceTypes: 2 }), true, '2296 ft paved passes 2000 ft Hard Only');
+  assert.equal(subH.matchesNearestAirportCriteria(grassLong, { minLengthFt: 3000, surfaceTypes: 2 | 4 }), true, '3937 ft grass passes 3000 ft Hard/Soft');
+  assert.equal(subH.matchesNearestAirportCriteria(seaplane, { minLengthFt: 0, surfaceTypes: 8 }), true, 'Seaplane base passes Water criteria');
+  assert.equal(subH.matchesNearestAirportCriteria(heliport, { minLengthFt: 0, surfaceTypes: 2 | 4 | 8 }), false, 'Heliport rejected even under Any + 0 ft');
+  assert.equal(subH.matchesNearestAirportCriteria(privStrip, { minLengthFt: 0, surfaceTypes: 2 | 4 | 8 }), false, 'Private strip rejected even under Any + 0 ft');
+});
+
+test('raim_split_hh_mm_and_fpl_destination_prepopulation', () => {
+  assert.ok(bundleCode.includes('wt-gps-edit-seg'), 'RAIM ARV Time must render separate HH and MM editable spans');
+  assert.ok(bundleCode.includes('this.raimManualHour') && bundleCode.includes('this.raimManualMinute'), 'RAIM ARV Time must track independent manual hour and minute values');
+  assert.ok(bundleCode.includes('destAirportIdent || lastEnrAirportIdent'), 'RAIM default target must prioritize FPL destination airport');
+});
+
+test('out_of_range_loc_no_centered_needle_no_stale_ident_or_gs', () => {
+  // Verify N1/N3/N4 patches on NavProcessor & NavIndicatorController and N2 NAV ident visibility sync
+  assert.equal(MockNavProcessor.prototype.__wtg1000NavSignalValidPatched, true, 'NavProcessor out-of-range fix must patch prototype');
+  assert.equal(MockNavIndicatorController.prototype.__wtg1000NavSignalGuardPatched, true, 'NavIndicatorController out-of-range guard must patch prototype');
+  const comH = sandbox.__WTG1000_COM_HELPER__;
+  assert.ok(comH && typeof comH.syncNavRadioIdentVisibility === 'function', 'syncNavRadioIdentVisibility must be exposed');
+
+  // Event bus harness for NavIndicatorController live signal watcher
+  const navBusHandlers = new Map();
+  const navBus = {
+    getSubscriber: () => ({
+      on: (topic) => ({
+        handle: (fn) => {
+          if (!navBusHandlers.has(topic)) navBusHandlers.set(topic, []);
+          navBusHandlers.get(topic).push(fn);
+        }
+      })
+    }),
+    pub: (topic, data) => {
+      for (const fn of (navBusHandlers.get(topic) || [])) fn(data);
+    }
+  };
+
+  let pubToFrom = null, pubObs = null, pubLoc = null, pubGs = null;
+  const proc = new MockNavProcessor({
+    publishToFrom(tf) { pubToFrom = tf; },
+    publishObsHeading(o) { pubObs = o; },
+    publishLocalizer(l) { pubLoc = l; },
+    publishGlideslope(g) { pubGs = g; }
+  });
+  const nic = new MockNavIndicatorController(navBus);
+
+  // Mock #NavComBox #Left with NAV1 stale IPWT (sig=0) and NAV2 active SEA (sig=256)
+  const nav1Ident = { textContent: 'IPWT', style: { display: '' } };
+  const nav2Ident = { textContent: 'SEA', style: { display: 'none' } };
+  const navRows = [
+    { classList: { contains: () => false }, querySelector: (s) => s === '.navcom-ident' ? nav1Ident : null },
+    { classList: { contains: () => false }, querySelector: (s) => s === '.navcom-ident' ? nav2Ident : null }
+  ];
+  const origQs = sandbox.document.querySelector;
+  sandbox.document.querySelector = (sel) => {
+    if (sel === '#NavComBox #Left') return { querySelectorAll: () => navRows };
+    return origQs(sel);
+  };
+  try {
+    // Scenario 1: In range (15 NM from KPWT) -> IPWT visible, toFrom=1, hasLoc=true, hasGs=true, VDI active
+    simvars['NAV SIGNAL:1'] = 256;
+    simvars['NAV HAS NAV:1'] = 1;
+    simvars['NAV HAS LOCALIZER:1'] = 1;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 1;
+    simvars['NAV TOFROM:1'] = 1;
+    simvars['NAV GLIDE SLOPE ERROR:1'] = -0.338;
+    simvars['NAV IDENT:1'] = 'IPWT';
+    simvars['NAV SIGNAL:2'] = 256;
+    simvars['NAV HAS NAV:2'] = 1;
+    simvars['NAV IDENT:2'] = 'SEA';
+    proc.navSources[0].toFrom = 1; proc.navSources[0].obs = 0; proc.navSources[0].hasLocalizer = true; proc.navSources[0].hasGlideslope = true;
+    proc.switchCdiSrc(0);
+    nic.updateSensitivity();
+    comH.syncNavRadioIdentVisibility();
+    assert.equal(pubToFrom, 1, 'In-range switchCdiSrc must publish live toFrom=1');
+    assert.equal(pubObs, 0, 'N1: switchCdiSrc must publish obs=0 (not skip falsy 0)');
+    assert.equal(nic.navStates[0].toFrom, 1);
+    assert.equal(nic.navStates[0].hasLocalizer, true);
+    assert.equal(nic.navStates[0].hasGlideslope, true);
+    assert.equal(nic.vdi.noStr.get(), '', 'In-range VDI must NOT show NO GS');
+    assert.equal(nav1Ident.style.display, '', 'In-range NAV1 IPWT ident must be visible');
+
+    // Scenario 2 (exact KPWT user repro): NAV1 -> GPS -> 25 NM out of range -> NAV1 while NAV2 SEA has sig=256
+    simvars['NAV SIGNAL:1'] = 0;
+    simvars['NAV HAS NAV:1'] = 0;
+    simvars['NAV HAS LOCALIZER:1'] = 0;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 0;
+    simvars['NAV TOFROM:1'] = 0;
+    simvars['NAV GLIDE SLOPE ERROR:1'] = 0;
+    proc.navSources[0].toFrom = 0; proc.navSources[0].hasLocalizer = false; proc.navSources[0].hasGlideslope = false; proc.navSources[0].glideslopeAngle = 0;
+    // Simulate stale NavIndicatorController state left from earlier in-range leg
+    nic.navStates[0].toFrom = 1; nic.navStates[0].hasLocalizer = true; nic.navStates[0].hasGlideslope = true;
+    pubToFrom = null; pubLoc = null; pubGs = null;
+    proc.switchCdiSrc(0);
+    nic.updateComponentsDisplay();
+    comH.syncNavRadioIdentVisibility();
+    assert.equal(pubToFrom, 0, 'N1: Out-of-range switchCdiSrc MUST publish VorToFrom.OFF (0)');
+    assert.equal(pubLoc && pubLoc.isValid, false, 'N3: Out-of-range switchCdiSrc MUST publish localizer isValid=false');
+    assert.equal(pubGs && pubGs.isValid, false, 'N4: Out-of-range switchCdiSrc MUST publish glideslope isValid=false');
+    assert.equal(nic.navStates[0].toFrom, 0, 'Out-of-range NavIndicatorController MUST clear toFrom to OFF (no centered LOC bar)');
+    assert.equal(nic.navStates[0].hasLocalizer, false, 'Out-of-range NavIndicatorController MUST clear hasLocalizer');
+    assert.equal(nic.navStates[0].hasGlideslope, false, 'Out-of-range NavIndicatorController MUST clear hasGlideslope');
+    assert.equal(nic.vdi.noStr.get(), 'NO', 'Out-of-range VDI MUST show NO GS');
+    assert.equal(nav1Ident.style.display, 'none', 'N2: Out-of-range NAV1 stale IPWT ident MUST be hidden even when NAV2 has signal=256');
+    assert.equal(nav2Ident.style.display, '', 'N2: In-range NAV2 SEA ident MUST remain visible');
+
+    // N3/N4 direct handler regression: onLocalizerCourse & onGlideslopeDeviation publish isValid=false when lost
+    pubLoc = null; pubGs = null;
+    proc.onLocalizerCourse(197, proc.navSources[0].srcId);
+    proc.onGlideslopeDeviation(0, proc.navSources[0].srcId);
+    assert.equal(pubLoc && pubLoc.isValid, false, 'N3: onLocalizerCourse must publish isValid=false when hasLocalizer=false');
+    assert.equal(pubGs && pubGs.isValid, false, 'N4: onGlideslopeDeviation must publish isValid=false when hasGlideslope=false even if glideslopeAngle=0');
+
+    // Scenario 4 (live re-acquisition 25 NM -> 15 NM staying on NAV1): updateSensitivity MUST clear NO GS & hydrate gsDeviation!
+    simvars['NAV SIGNAL:1'] = 256;
+    simvars['NAV HAS NAV:1'] = 1;
+    simvars['NAV HAS LOCALIZER:1'] = 1;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 1;
+    simvars['NAV TOFROM:1'] = 1;
+    simvars['NAV GLIDE SLOPE ERROR:1'] = -0.338;
+    const prevDevUpdates = nic.vdiDevUpdates;
+    nic.updateSensitivity();
+    comH.syncNavRadioIdentVisibility();
+    assert.equal(nic.navStates[0].toFrom, 1, 'Re-acquisition must restore toFrom=1');
+    assert.equal(nic.navStates[0].hasGlideslope, true, 'Re-acquisition must restore hasGlideslope=true');
+    assert.equal(nic.navStates[0].gsDeviation, -0.338, 'Re-acquisition must hydrate live gsDeviation from NAV GLIDE SLOPE ERROR');
+    assert.equal(nic.vdi.noStr.get(), '', 'Re-acquisition via updateSensitivity MUST clear NO GS (no stuck NO GS!)');
+    assert.ok(nic.vdiDevUpdates > prevDevUpdates, 'Re-acquisition MUST call vdi.updateDeviation()');
+    assert.equal(nav1Ident.style.display, '', 'In-range NAV1 IPWT ident MUST reappear');
+    assert.equal(nav1Ident.textContent, 'IPWT');
+
+    // Scenario 3 (live signal loss 15 NM -> 25 NM staying on NAV1 via bus event, Carenado pre-bound NavProcessor path)
+    simvars['NAV SIGNAL:1'] = 0;
+    simvars['NAV HAS NAV:1'] = 0;
+    simvars['NAV HAS LOCALIZER:1'] = 0;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 0;
+    simvars['NAV TOFROM:1'] = 0;
+    navBus.pub('nav_signal_1', 0);
+    assert.equal(nic.navStates[0].toFrom, 0, 'Live signal loss via bus must immediately clear toFrom to OFF');
+    assert.equal(nic.navStates[0].hasLocalizer, false, 'Live signal loss via bus must clear hasLocalizer');
+    assert.equal(nic.navStates[0].hasGlideslope, false, 'Live signal loss via bus must clear hasGlideslope');
+    assert.equal(nic.vdi.noStr.get(), 'NO', 'Live signal loss via bus must immediately show NO GS');
+
+    // VDI desync self-repair: if hasGlideslope is already true yet VDI still shows NO GS, sanitizeActiveNavState repairs it
+    simvars['NAV SIGNAL:1'] = 256;
+    simvars['NAV HAS NAV:1'] = 1;
+    simvars['NAV HAS LOCALIZER:1'] = 1;
+    simvars['NAV HAS GLIDE SLOPE:1'] = 1;
+    simvars['NAV TOFROM:1'] = 1;
+    nic.navStates[0].toFrom = 1;
+    nic.navStates[0].hasLocalizer = true;
+    nic.navStates[0].hasGlideslope = true;
+    nic.vdi.noStr.set('NO');
+    nic.updateComponentsData();
+    assert.equal(nic.vdi.noStr.get(), '', 'VDI NO GS desync guard must repair stale NO GS even when st.hasGlideslope is already true');
+  } finally {
+    sandbox.document.querySelector = origQs;
+  }
 });
 
 if (process.exitCode) {

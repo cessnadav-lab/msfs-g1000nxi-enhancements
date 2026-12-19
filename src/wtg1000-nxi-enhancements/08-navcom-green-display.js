@@ -29,6 +29,8 @@
     function formatComFacilityLabel(idx) {
         try {
             if (typeof SimVar === 'undefined') return '';
+            const comStatus = Number(SimVar.GetSimVarValue('COM STATUS:' + idx, 'Enum') || 0);
+            if (!isNaN(comStatus) && comStatus > 0) return '';
             const freqMHz = Number(SimVar.GetSimVarValue('COM ACTIVE FREQUENCY:' + idx, 'MHz') || 0);
             const rawIdent = String(SimVar.GetSimVarValue('COM ACTIVE FREQ IDENT:' + idx, 'string') || '').trim();
             const rawType = String(SimVar.GetSimVarValue('COM ACTIVE FREQ TYPE:' + idx, 'string') || '').trim();
@@ -38,17 +40,27 @@
             const tyRaw = isJunk(rawType) ? '' : rawType.toUpperCase();
             const ty = COM_TYPE_DISPLAY_MAP[tyRaw] || tyRaw;
             const nm = isJunk(rawName) ? '' : rawName.toUpperCase();
-            if (id && ty) {
-                return (id + ' ' + ty).substr(0, 22);
-            }
+            const mergeLabel = function (base, typeStr, maxBaseLen) {
+                const b = base ? base.trim() : '';
+                const t = typeStr ? typeStr.trim() : '';
+                if (!b && !t) return '';
+                if (!b) return t.substr(0, 22);
+                if (!t) return b.substr(0, 22);
+                // Deduplicate labels like "ATIS" + "ATIS" or "PAINE TOWER" + "TOWER"
+                if (b === t || b.endsWith(' ' + t) || (tyRaw && (b === tyRaw || b.endsWith(' ' + tyRaw)))) {
+                    return b.substr(0, 22);
+                }
+                const prefix = maxBaseLen ? b.substr(0, maxBaseLen).trim() : b;
+                return (prefix + ' ' + t).substr(0, 22);
+            };
             if (id) {
-                return id.substr(0, 22);
-            }
-            if (nm && ty) {
-                return (nm.substr(0, 12) + ' ' + ty).substr(0, 22);
+                return mergeLabel(id, ty, 0);
             }
             if (nm) {
-                return nm.substr(0, 22);
+                return mergeLabel(nm, ty, 12);
+            }
+            if (ty) {
+                return ty.substr(0, 22);
             }
             if (Math.abs(freqMHz - 121.5) < 0.002) {
                 return 'EMERGENCY';
@@ -105,9 +117,45 @@
         document.head.appendChild(st);
     }
 
+    // Fix stock NavComPublisher.publishSignalStrength dropping radio index (NAV2 signal un-hiding stale NAV1 ident
+    // when NAV1 is out of range, and deselected NAV radio never hiding stale ident on signal loss).
+    function syncNavRadioIdentVisibility() {
+        try {
+            if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+            if (typeof SimVar === 'undefined' || typeof SimVar.GetSimVarValue !== 'function') return;
+            const leftBox = document.querySelector('#NavComBox #Left');
+            if (!leftBox || typeof leftBox.querySelectorAll !== 'function') return;
+            const navRows = leftBox.querySelectorAll('.navcom-frequencyelement-container');
+            if (!navRows || navRows.length === 0) return;
+            for (let i = 0; i < Math.min(2, navRows.length); i++) {
+                const row = navRows[i];
+                const identEl = row && typeof row.querySelector === 'function' ? row.querySelector('.navcom-ident') : null;
+                if (!identEl || !identEl.style) continue;
+                const idx = i + 1;
+                const sig = Number(SimVar.GetSimVarValue('NAV SIGNAL:' + idx, 'Number') || 0);
+                const hasNav = Number(SimVar.GetSimVarValue('NAV HAS NAV:' + idx, 'Bool') || 0) > 0;
+                const identStr = String(SimVar.GetSimVarValue('NAV IDENT:' + idx, 'string') || '').trim();
+                const rowFailed = Boolean(row.classList && row.classList.contains('failed-instr'));
+                if (!rowFailed && sig > 0 && hasNav && identStr) {
+                    if (identEl.textContent !== identStr) {
+                        identEl.textContent = identStr;
+                    }
+                    if (identEl.style.display === 'none') {
+                        identEl.style.display = '';
+                    }
+                } else {
+                    if (identEl.style.display !== 'none') {
+                        identEl.style.display = 'none';
+                    }
+                }
+            }
+        } catch (e) {}
+    }
+
     function syncNavComGreenDisplay() {
         try {
             ensureNavComEnhancementStyles();
+            syncNavRadioIdentVisibility();
             if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
             const navComBox = document.querySelector('#NavComBox');
             const rightBox = document.querySelector('#NavComBox #Right');
@@ -163,14 +211,25 @@
             let activeRowFailed = false;
             for (let i = 0; i < 2; i++) {
                 const row = rows[i];
-                const isTx = (i === 0) ? tx1 : tx2;
+                const comIdx = i + 1;
+                let comInvalid = false;
+                try {
+                    if (typeof SimVar !== 'undefined') {
+                        const st = Number(SimVar.GetSimVarValue('COM STATUS:' + comIdx, 'Enum') || 0);
+                        if (!isNaN(st) && st > 0) {
+                            comInvalid = true;
+                        }
+                    }
+                } catch (e) {}
+                const rowFailed = comInvalid || Boolean(row.classList && row.classList.contains('failed-instr'));
+                const isTx = ((i === 0) ? tx1 : tx2) && !rowFailed;
                 const actEl = row.querySelector ? row.querySelector('.navcom-freqactive') : null;
                 if (actEl && actEl.classList) {
                     actEl.classList.toggle('wt-com-tx-active', isTx);
                 }
                 if (isTx && activeTxIdx === 0) {
-                    activeTxIdx = i + 1;
-                    activeRowFailed = Boolean(row.classList && row.classList.contains('failed-instr'));
+                    activeTxIdx = comIdx;
+                    activeRowFailed = rowFailed;
                 }
             }
 
@@ -179,15 +238,16 @@
                 rightBox.querySelector && rightBox.querySelector('[class*="com-ident"]:not(.navcom-ident):not(#wt-com-id-box), [class*="com-name"]:not(#wt-com-id-box), [class*="freq-name"]:not(#wt-com-id-box)')
             );
 
-            // On MFD, show the separate drop-down box on Reversionary mode & Map pages (NavMapPage / TrafficPage / WeatherRadarPage)
-            // so it never overlaps top-right GroupBoxes on full-height MFD pages (FPL, Aux GPS/System Status, System Setup, WPT, NRST).
+            // On MFD, show the separate drop-down box on Reversionary mode & NavMap/WeatherRadar pages,
+            // hiding it on TrafficPage (overlaps .mfd-trafficmap .map-indicator-group-top-right) and full-height MFD pages
+            // (FPL, Aux GPS/System Status, System Setup, WPT, NRST).
             // On PFD, always show it directly below #NavComBox #Right (above the altimeter tape).
             let allowSeparateBox = !hasNativeCustomComIdent;
             if (allowSeparateBox && isMfdContext && !failureRuntime.mfdReversionaryActive) {
                 const curPageKey = (submenuViewService && submenuViewService.openPageKey && typeof submenuViewService.openPageKey.get === 'function')
                     ? String(submenuViewService.openPageKey.get() || '')
                     : 'NavMapPage';
-                if (curPageKey && curPageKey !== 'NavMapPage' && curPageKey !== 'TrafficPage' && curPageKey !== 'WeatherRadarPage') {
+                if (curPageKey && curPageKey !== 'NavMapPage' && curPageKey !== 'WeatherRadarPage') {
                     allowSeparateBox = false;
                 }
             }
@@ -236,7 +296,8 @@
         try {
             window.__WTG1000_COM_HELPER__ = {
                 formatComFacilityLabel: formatComFacilityLabel,
-                syncNavComGreenDisplay: syncNavComGreenDisplay
+                syncNavComGreenDisplay: syncNavComGreenDisplay,
+                syncNavRadioIdentVisibility: syncNavRadioIdentVisibility
             };
         } catch (e) {}
         try {
@@ -247,7 +308,9 @@
                     if (typeof setTimeout === 'function') setTimeout(syncNavComGreenDisplay, 60);
                     else syncNavComGreenDisplay();
                 };
-                ['com_transmit_1', 'com_transmit_2', 'com_active_frequency_1', 'com_active_frequency_2'].forEach(function (t) {
+                ['com_transmit_1', 'com_transmit_2', 'com_active_frequency_1', 'com_active_frequency_2',
+                 'nav_signal_1', 'nav_signal_2', 'nav_has_nav_1', 'nav_has_nav_2', 'nav_ident_1', 'nav_ident_2',
+                 'set_signal_strength', 'set_ident'].forEach(function (t) {
                     try { sub.on(t).handle(trig); } catch (e) {}
                 });
             }

@@ -23,6 +23,9 @@
     let baroDescAlertActive = false;
     let wasAboveTransAlt = false;
     let arrivalAlertActiveForDest = '';
+    let arrivalArmedForDest = '';
+    let arrivalArmedDestIcao = '';
+    let arrivalAirborneTicks = 0;
 
     function resolveLegIndexesInPrimaryPlan(legDef) {
         if (!legDef || !submenuFms || typeof submenuFms.hasPrimaryFlightPlan !== 'function' || !submenuFms.hasPrimaryFlightPlan()) {
@@ -147,18 +150,99 @@
                 }
             } catch (e) {}
 
-            const pposFac = registerUserFacilityInRepo('PPOS', pos.lat, pos.lon, true, 'PRESENT POS');
-            submenuFms.createDirectToRandom(pposFac, magCourse);
             const garmin = window.garminsdk;
             const dtoPlanIdx = (garmin && garmin.Fms && garmin.Fms.DTO_RANDOM_PLAN_INDEX !== undefined)
                 ? garmin.Fms.DTO_RANDOM_PLAN_INDEX
                 : 1;
-            const holdView = submenuViewService.open('HoldAt', false);
-            if (holdView && typeof holdView.setInput === 'function') {
-                holdView.setInput({ segmentIndex: 0, legIndex: 2, planIndex: dtoPlanIdx });
-                if (holdView.store && holdView.store.course) {
-                    holdView.store.course.set(magCourse);
+
+            // Snapshot previous FMS plan / active leg so cancelling HoldAt with CLR restores navigation cleanly
+            const prevActivePlanIndex = (submenuFms.flightPlanner && typeof submenuFms.flightPlanner.activePlanIndex === 'number')
+                ? submenuFms.flightPlanner.activePlanIndex
+                : 0;
+            let prevPrimaryActiveLeg = -1;
+            let prevDtoTargetFac = null;
+            let prevDtoCourse = undefined;
+            try {
+                if (typeof submenuFms.hasPrimaryFlightPlan === 'function' && submenuFms.hasPrimaryFlightPlan()) {
+                    const pPlan = submenuFms.getPrimaryFlightPlan();
+                    if (pPlan && typeof pPlan.activeLateralLeg === 'number') {
+                        prevPrimaryActiveLeg = pPlan.activeLateralLeg;
+                    }
                 }
+                if (prevActivePlanIndex === dtoPlanIdx && typeof submenuFms.getFlightPlan === 'function') {
+                    const existingDtoPlan = submenuFms.getFlightPlan(dtoPlanIdx);
+                    const dtoLeg = existingDtoPlan && existingDtoPlan.tryGetLeg ? existingDtoPlan.tryGetLeg(2) : null;
+                    if (dtoLeg && dtoLeg.leg && dtoLeg.leg.fixIcao) {
+                        if (typeof facilityDirectory !== 'undefined' && facilityDirectory.has(dtoLeg.leg.fixIcao)) {
+                            prevDtoTargetFac = facilityDirectory.get(dtoLeg.leg.fixIcao).rawFacility || null;
+                        }
+                        if (dtoLeg.leg.course > 0) {
+                            prevDtoCourse = dtoLeg.leg.course;
+                        }
+                    }
+                }
+            } catch (e) {}
+
+            const restorePreviousNav = function () {
+                try {
+                    if (prevActivePlanIndex === dtoPlanIdx && prevDtoTargetFac) {
+                        submenuFms.createDirectToRandom(prevDtoTargetFac, prevDtoCourse);
+                        return;
+                    }
+                    if (typeof submenuFms.cancelDirectTo === 'function') {
+                        submenuFms.cancelDirectTo();
+                    } else if (submenuFms.flightPlanner && typeof submenuFms.flightPlanner.setActivePlanIndex === 'function') {
+                        submenuFms.flightPlanner.setActivePlanIndex(prevActivePlanIndex);
+                    }
+                    if (prevActivePlanIndex === 0 && prevPrimaryActiveLeg >= 0 && typeof submenuFms.hasPrimaryFlightPlan === 'function' && submenuFms.hasPrimaryFlightPlan()) {
+                        const pPlan = submenuFms.getPrimaryFlightPlan();
+                        if (pPlan && prevPrimaryActiveLeg < pPlan.length && pPlan.activeLateralLeg !== prevPrimaryActiveLeg) {
+                            if (typeof pPlan.setLateralLeg === 'function') {
+                                pPlan.setLateralLeg(prevPrimaryActiveLeg);
+                            }
+                            if (typeof pPlan.calculate === 'function') {
+                                pPlan.calculate(0);
+                            }
+                        }
+                    }
+                } catch (e) {}
+            };
+
+            const pposFac = registerUserFacilityInRepo('PPOS', pos.lat, pos.lon, true, 'PRESENT POS');
+            submenuFms.createDirectToRandom(pposFac, magCourse);
+            const holdView = submenuViewService.open('HoldAt', false);
+            if (!holdView || typeof holdView.setInput !== 'function') {
+                restorePreviousNav();
+                return false;
+            }
+            holdView.setInput({ segmentIndex: 0, legIndex: 2, planIndex: dtoPlanIdx });
+            if (holdView.store && holdView.store.course) {
+                holdView.store.course.set(magCourse);
+            }
+            if (holdView.onClose && typeof holdView.onClose.on === 'function') {
+                const onHoldClose = function () {
+                    try {
+                        if (typeof holdView.onClose.off === 'function') {
+                            holdView.onClose.off(onHoldClose);
+                        }
+                        let holdLoaded = false;
+                        try {
+                            const dtoPlan = typeof submenuFms.getFlightPlan === 'function' ? submenuFms.getFlightPlan(dtoPlanIdx) : null;
+                            if (dtoPlan && typeof dtoPlan.legs === 'function') {
+                                for (const ld of dtoPlan.legs()) {
+                                    if (ld && ld.leg && isHoldLegType(ld.leg.type)) {
+                                        holdLoaded = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        } catch (e) {}
+                        if (!holdLoaded) {
+                            restorePreviousNav();
+                        }
+                    } catch (e) {}
+                };
+                holdView.onClose.on(onHoldClose);
             }
             return true;
         } catch (e) {
@@ -243,8 +327,32 @@
                     if (typeof origClosed === 'function') {
                         mod.MFDFPL.prototype.onViewClosed = function () {
                             lastMfdFplSelectedLeg = null;
+                            focusedFplFixCtrl = null;
                             lastFocusedFplFixCtrl = null;
                             return origClosed.apply(this, arguments);
+                        };
+                    }
+                }
+
+                // Clear cached PFD FPL fix focus when PFD FPL view closes or cursor turns OFF
+                if (mod.FPL && mod.FPL.prototype && !mod.FPL.prototype._wtPfdFplFocusCleanPatched) {
+                    mod.FPL.prototype._wtPfdFplFocusCleanPatched = true;
+                    const origPfdFplClosed = mod.FPL.prototype.onViewClosed;
+                    mod.FPL.prototype.onViewClosed = function () {
+                        focusedFplFixCtrl = null;
+                        lastFocusedFplFixCtrl = null;
+                        if (typeof origPfdFplClosed === 'function') {
+                            return origPfdFplClosed.apply(this, arguments);
+                        }
+                    };
+                    const origPfdFplSetScroll = mod.FPL.prototype.setScrollEnabled;
+                    if (typeof origPfdFplSetScroll === 'function') {
+                        mod.FPL.prototype.setScrollEnabled = function (enabled) {
+                            if (!enabled) {
+                                focusedFplFixCtrl = null;
+                                lastFocusedFplFixCtrl = null;
+                            }
+                            return origPfdFplSetScroll.apply(this, arguments);
                         };
                     }
                 }
@@ -346,6 +454,13 @@
                 const HdrDest = mod.FPLHeaderDestination;
                 if (HdrDest && HdrDest.prototype && !HdrDest.prototype._wtHdrPatched) {
                     HdrDest.prototype._wtHdrPatched = true;
+                    const isDestApproachLoaded = function (p) {
+                        const garmin = window.garminsdk;
+                        if (garmin && garmin.FmsUtils && typeof garmin.FmsUtils.isApproachLoaded === 'function') {
+                            return !!garmin.FmsUtils.isApproachLoaded(p);
+                        }
+                        return !!(p && p.procedureDetails && p.procedureDetails.approachIndex >= 0);
+                    };
                     const handleDestHdrKnob = function (hdr, openSubmenu) {
                         const fms = hdr.props && hdr.props.fms;
                         const vs = submenuViewService;
@@ -370,7 +485,7 @@
                             });
                             return true;
                         }
-                        if (plan.procedureDetails.arrivalIndex < 0 && plan.procedureDetails.approachIndex < 0 && hdr.props.facilities && hdr.props.facilities.destinationFacility) {
+                        if (plan.procedureDetails.arrivalIndex < 0 && !isDestApproachLoaded(plan) && hdr.props.facilities && hdr.props.facilities.destinationFacility) {
                             vs.open('SetRunway', true).setInput(hdr.props.facilities.destinationFacility).onAccept.on(function (s2, rwy) {
                                 fms.setDestination(hdr.props.facilities.destinationFacility, rwy);
                             });
@@ -387,7 +502,7 @@
                         if (!fms || !vs) return false;
                         const plan = fms.getFlightPlan();
                         const dest = plan && plan.destinationAirport;
-                        if (dest && plan.procedureDetails.arrivalIndex < 0 && plan.procedureDetails.approachIndex < 0) {
+                        if (dest && plan.procedureDetails.arrivalIndex < 0 && !isDestApproachLoaded(plan)) {
                             vs.open('MessageDialog', true).setInput({
                                 inputString: 'Remove ' + sdk.ICAO.getIdent(dest).trim() + '?',
                                 hasRejectButton: true
@@ -506,6 +621,11 @@
                                 grpRef.instance.focus(sdk.FocusPosition.First);
                             }
                         };
+                        let pushedEmptyMenu = false;
+                        if (self.props && self.props.menuSystem && typeof self.props.menuSystem.pushMenu === 'function') {
+                            self.props.menuSystem.pushMenu('empty');
+                            pushedEmptyMenu = true;
+                        }
                         const dialog = self.props.viewService.open('PageMenuDialog');
                         dialog.setMenuItems([
                             {
@@ -545,6 +665,15 @@
                                 action: function () { openProcedureViewForType('ARRIVAL', airport); }
                             }
                         ]);
+                        if (pushedEmptyMenu && dialog && dialog.onClose && typeof dialog.onClose.on === 'function') {
+                            const onDlgClose = function () {
+                                try {
+                                    if (typeof dialog.onClose.off === 'function') dialog.onClose.off(onDlgClose);
+                                    self.props.menuSystem.back();
+                                } catch (e) {}
+                            };
+                            dialog.onClose.on(onDlgClose);
+                        }
                         return true;
                     };
                 }
@@ -786,9 +915,11 @@
                         lastComLongSwapMs = now;
                         try {
                             if (typeof SimVar !== 'undefined') {
-                                SimVar.SetSimVarValue('K:COM_STBY_RADIO_SET_HZ', 'Hz', 121500000).then(function () {
-                                    SimVar.SetSimVarValue('K:COM1_RADIO_SWAP', 'Number', 0);
-                                });
+                                // Garmin 190-02177-00: Long-hold COM transfer tunes COM1 active directly to 121.500 MHz
+                                // (preserving COM1 standby) and selects COM1 for TX/RX.
+                                SimVar.SetSimVarValue('K:COM_RADIO_SET_HZ', 'Hz', 121500000);
+                                SimVar.SetSimVarValue('K:COM1_TRANSMIT_SELECT', 'Number', 1);
+                                SimVar.SetSimVarValue('K:COM1_RECEIVE_SELECT', 'Number', 1);
                                 safeSetSimVar('L:CT182T_DBG_EMERG_1215', 'Number', 1);
                             }
                         } catch (e) {}
@@ -840,20 +971,43 @@
                             }
 
                             // 2. Arrival Alert (within 1.0 NM of destination airport)
-                            if (arrivalAlertEnabled && submenuFms && typeof submenuFms.hasPrimaryFlightPlan === 'function' && submenuFms.hasPrimaryFlightPlan()) {
-                                const plan = submenuFms.getPrimaryFlightPlan();
-                                const destIcao = plan.destinationAirport || '';
-                                if (!destIcao && arrivalAlertActiveForDest) {
+                            const onGndNow = Number(SimVar.GetSimVarValue('SIM ON GROUND', 'Bool')) > 0;
+                            if (onGndNow) {
+                                arrivalAirborneTicks = 0;
+                                arrivalArmedForDest = '';
+                                if (arrivalAlertActiveForDest) {
                                     arrivalAlertActiveForDest = '';
                                     pub.pub('alerts_remove', 'wt-arrival-alert', true, false);
-                                } else if (destIcao && submenuFms.facLoader) {
+                                }
+                            } else if (arrivalAlertEnabled && submenuFms && typeof submenuFms.hasPrimaryFlightPlan === 'function' && submenuFms.hasPrimaryFlightPlan()) {
+                                arrivalAirborneTicks++;
+                                const plan = submenuFms.getPrimaryFlightPlan();
+                                const destIcao = plan.destinationAirport || '';
+                                const origIcao = plan.originAirport || '';
+                                if (arrivalAlertActiveForDest && arrivalAlertActiveForDest !== destIcao) {
+                                    arrivalAlertActiveForDest = '';
+                                    pub.pub('alerts_remove', 'wt-arrival-alert', true, false);
+                                }
+                                if (arrivalArmedDestIcao !== destIcao) {
+                                    arrivalArmedDestIcao = destIcao;
+                                    arrivalArmedForDest = '';
+                                }
+                                if (destIcao && submenuFms.facLoader) {
                                     const pos = getPlaneCoordinates();
-                                    const onGnd = Number(SimVar.GetSimVarValue('SIM ON GROUND', 'Bool'));
-                                    if (pos && !onGnd) {
+                                    if (pos) {
+                                        const isRoundTrip = Boolean(origIcao && origIcao === destIcao);
                                         submenuFms.facLoader.getFacility(sdk.FacilityType.Airport, destIcao).then(function (fac) {
                                             if (!fac) return;
+                                            if (Number(SimVar.GetSimVarValue('SIM ON GROUND', 'Bool')) > 0) return;
+                                            const curPlan = submenuFms.hasPrimaryFlightPlan() ? submenuFms.getPrimaryFlightPlan() : null;
+                                            if (!curPlan || curPlan.destinationAirport !== destIcao) return;
                                             const distNm = computeDistanceRad(pos.lat, pos.lon, fac.lat, fac.lon) * (180 / Math.PI) * 60;
-                                            if (distNm <= 1.0 && arrivalAlertActiveForDest !== destIcao) {
+                                            // Distance hysteresis: arm only after departing > 3.0 NM from destination
+                                            // (or >30s airborne on non-round-trip flights) to prevent takeoff false-triggers
+                                            if (distNm > 3.0 || (!isRoundTrip && arrivalAirborneTicks >= 15)) {
+                                                arrivalArmedForDest = destIcao;
+                                            }
+                                            if (distNm <= 1.0 && arrivalArmedForDest === destIcao && arrivalAlertActiveForDest !== destIcao) {
                                                 arrivalAlertActiveForDest = destIcao;
                                                 pub.pub('alerts_push', {
                                                     key: 'wt-arrival-alert',
@@ -867,6 +1021,9 @@
                                         }).catch(function () {});
                                     }
                                 }
+                            } else if (arrivalAlertActiveForDest) {
+                                arrivalAlertActiveForDest = '';
+                                pub.pub('alerts_remove', 'wt-arrival-alert', true, false);
                             }
                         } catch (e) {}
                     }, 2000);
