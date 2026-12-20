@@ -16598,7 +16598,7 @@
     const WTE_G36_GAUGE_IDS = {
         MANIN_Gauge: 'man', Piston_RPMGauge: 'rpm', Piston_FFlowGauge: 'fflow', Piston_ChtGauge: 'cht',
         Piston_OilPressGauge: 'oilp', Piston_VoltsGauge: 'volts', Piston_FuelGauge: 'fuel',
-        Piston_AltLoad: 'altload'
+        Piston_AltLoad: 'altload', Piston_OilTempGauge: 'oiltemp'
     };
 
     // Display smoothing (time constants, seconds) for the electrical bars. The sim's electrical
