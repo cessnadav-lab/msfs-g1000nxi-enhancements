@@ -16652,6 +16652,7 @@
         if (/FFLOW|FUEL FLOW/.test(text)) return 'fflow';
         if (/\bCHT\b/.test(text)) return 'cht';
         if (/OIL PRES/.test(text)) return 'oilp';
+        if (/OIL TEMP/.test(text)) return 'oiltemp';
         if (/BUS VOLT|\bVOLTS\b/.test(text)) return 'volts';
         if (/ALT LOAD/.test(text)) return 'altload';
         if (/FUEL QTY|FUEL QUANTITY/.test(text)) return 'fuel';
@@ -16941,11 +16942,16 @@
                 break;
             }
             case 'oilp': {
-                cfg.title = 'OIL PRES';
+                cfg.title = 'Oil PRES';
                 if (cfg.unit) cfg.unit = '';
                 break;
             }
+            case 'oiltemp': {
+                cfg.title = 'Oil Temp';
+                break;
+            }
             case 'volts': {
+                cfg.title = 'Bus Volts';
                 cfg.minimum = wteConstLogic(WTE_G36_VOLTS.min);
                 cfg.maximum = wteConstLogic(WTE_G36_VOLTS.max);
                 cfg.colorZones = wteConstZones(WTE_G36_VOLTS.zones);
@@ -16953,11 +16959,13 @@
                 break;
             }
             case 'altload': {
+                cfg.title = 'ALT Load';
                 wteSmoothG36Values(cfg, WTE_G36_SMOOTH_TAU.altload);
                 break;
             }
             case 'fuel': {
                 const f = WTE_G36_FUEL;
+                cfg.title = 'Fuel QTY GAL';
                 cfg.minimum = wteConstLogic(f.min);
                 cfg.maximum = wteConstLogic(f.max);
                 cfg.graduationLength = (f.max - f.min) / 8;
@@ -17019,26 +17027,26 @@
             + '</LeanPage>';
         const rangeValid = '<And><Greater>' + ff + '<Constant>0.2</Constant></Greater><Greater>' + rem + '<Constant>0</Constant></Greater></And>';
         const sysXml = '<SystemPage>' + dials
-            + header('SYSTEM')
-            + row('OIL \u00B0C', fix(0, '<Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/>'))
-            + row('OIL PSI', fix(1, '<Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/>'))
-            + header('FUEL CALC')
+            + header('System')
+            + row('Oil \u00B0C', fix(0, '<Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/>'))
+            + row('Oil PSI', fix(1, '<Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/>'))
+            + header('Fuel CALC')
             + row('FFLOW GPH', fix(1, ff))
             + row('GAL REM', fix(1, rem))
-            + row('GAL USED', fix(1, '<Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/>'))
+            + row('GAL Used', fix(1, '<Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/>'))
             // ENDUR is H:MM; its value is replaced after parsing by wteG36EnduranceLogic.
             + '<Text id="wte_g36_endur"><Left>ENDUR</Left><Right><Constant>--:--</Constant></Right></Text>'
-            + row('RANGE NM', '<If><Condition>' + rangeValid + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
-            + header('ELECTRICAL')
+            + row('Range NM', '<If><Condition>' + rangeValid + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
+            + header('Electrical')
             // ALT LOAD in percent of rating. Current G36 (Textron S&D, June 2022): two 100 A
             // alternators, so amps = percent. Read each alternator's own output (v2 electrical:
             // ELECTRICAL GENERATOR AMPS, index 1/2); the bus-amps simvars include current fed
             // across the bus tie, so "ALT 2" rose when ALT 2 was switched off.
-            + '<Text><Left>1</Left><Center>ALT LOAD %</Center><Right>2</Right></Text>'
+            + '<Text><Left>1</Left><Center>ALT Load %</Center><Right>2</Right></Text>'
             + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL GENERATOR AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Simvar name="ELECTRICAL GENERATOR AMPS:2" unit="amps"/>') + '</Right></Text>'
             // BUS VOLTS: the left (2) and right (3) bus voltages. ELECTRICAL BATTERY VOLTAGE is
             // the battery's internal voltage (it stays ~24.5 V with the alternators at 28 V).
-            + '<Text><Left>1</Left><Center>BUS VOLTS</Center><Right>2</Right></Text>'
+            + '<Text><Left>1</Left><Center>Bus Volts</Center><Right>2</Right></Text>'
             + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL BUS VOLTAGE:2" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL BUS VOLTAGE:3" unit="volts"/>') + '</Right></Text>'
             + '</SystemPage>';
         return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';

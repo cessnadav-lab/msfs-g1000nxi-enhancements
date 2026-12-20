@@ -4,14 +4,14 @@
     "title": "Garmin G1000 NXi Real-World Avionics Enhancements",
     "manufacturer": "Garmin / Working Title",
     "creator": "Community Real-World IFR Enhancement",
-    "package_version": "2.2.8",
+    "package_version": "2.2.12",
     "minimum_game_version": "1.36.2",
     "release_notes": {
         "neutral": {
-            "LastUpdate": "v2.2.8 (Build 828): Adds authentic Garmin Beechcraft Baron G58 split twin-needle MAN IN and RPM dials with prop-sync indicator, 0-30 GPH fuel flow scale with live L/R numeric readouts, OIL PRES label, and unclipped >75 GAL fuel quantity labels (PRs #10 and #11 by cessnadav-lab), with zero impact on other aircraft.",
+            "LastUpdate": "v2.2.12 (Build 832): Fixes out-of-range localizer/VOR false centered CDI needle, stale NAV1 ident when NAV2 has signal, stale localizer validity, and frozen glideslope diamond (now properly shows NO GS out of range and restores live GS diamond on re-acquisition) across stock WT G1000 and 3rd-party G1000 aircraft.",
             "OlderHistory": ""
         }
     },
     "package_order_hint": "NONE",
-    "total_package_size": "00000000000000954345"
+    "total_package_size": "00000000000000954638"
 }
