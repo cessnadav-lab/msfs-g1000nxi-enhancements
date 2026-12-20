@@ -408,7 +408,7 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(ff.configuration.colorZones[0].begin.getValueAsNumber(), 3);
   assert.equal(ff.configuration.colorZones[1].begin.getValueAsNumber(), 27.4);
   assert.equal(cht.configuration.graduationLength, undefined);
-  assert.equal(cht.configuration.cursorText1, '2');
+  assert.equal(cht.configuration.cursorText1, '1');
   assert.equal(oilp.configuration.title, 'Oil PRES');
   // NXi-manual title case
   assert.equal(alt.configuration.title, 'ALT Load');
@@ -418,7 +418,8 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { id: 'Piston_OilTempGauge', title: 'x' } }), 'oiltemp');
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { title: 'Oil Temp', unit: '' } }), 'oiltemp', 'role match ignores case (idempotent)');
   // ALT LOAD / BUS VOLTS: values wrapped in a display lag (pointers eased, zones untouched)
-  assert.equal(alt.configuration.colorZones.length, 1, 'ALT LOAD zones untouched');
+  assert.equal(alt.configuration.maximum.getValueAsNumber(), 110, 'ALT LOAD bar ends at 110 %');
+  assert.equal(alt.configuration.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber()).join(','), 'green:0-100,yellow:100-110');
   assert.equal(alt.configuration.value1.__wteSmoothed, true, 'ALT LOAD 1 smoothed');
   assert.equal(alt.configuration.value2.__wteSmoothed, true, 'ALT LOAD 2 smoothed');
   assert.equal(volts.configuration.value1.__wteSmoothed, true, 'BUS VOLTS 1 smoothed');

@@ -83,6 +83,15 @@
     // on a 0-33 V scale: with that scale the band edges land exactly where the Garmin graphic draws
     // them (yellow from 10 V at 0.31 of the bar, green 0.73-0.91, yellow to the end). The stock gauge
     // is 0-24 V with bands at 5/12/20/24.
+    // ALT LOAD % (NXi manual Figure 3-2): green to 100 %, yellow 100-110 %; the bar ends at 110.
+    const WTE_G36_ALTLOAD = {
+        min: 0, max: 110,
+        zones: [
+            { color: 'green', begin: 0, end: 100 },
+            { color: 'yellow', begin: 100, end: 110 }
+        ]
+    };
+
     const WTE_G36_VOLTS = {
         min: 0, max: 33,
         zones: [
@@ -142,7 +151,7 @@
 
     // CHT pointer label. The real EIS shows the hottest cylinder's number; the sim models one CHT,
     // so this is fixed.
-    const WTE_G36_CHT_CYLINDER = '2';
+    const WTE_G36_CHT_CYLINDER = '1';
 
     // Stock G36 (MSFS 2024) panel.xml Engine-page gauge IDs.
     const WTE_G36_GAUGE_IDS = {
@@ -510,6 +519,9 @@
             }
             case 'altload': {
                 cfg.title = 'ALT Load';
+                cfg.minimum = wteConstLogic(WTE_G36_ALTLOAD.min);
+                cfg.maximum = wteConstLogic(WTE_G36_ALTLOAD.max);
+                cfg.colorZones = wteConstZones(WTE_G36_ALTLOAD.zones);
                 wteSmoothG36Values(cfg, WTE_G36_SMOOTH_TAU.altload);
                 break;
             }
