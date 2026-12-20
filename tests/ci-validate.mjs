@@ -381,6 +381,38 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
   assert.deepEqual(fuelEvents.map(e => e.d.amount), [136, 194]);
 });
 
+test('taws_dont_sink_departure_only', () => {
+  const t = sandbox.__WTG1000_TAWS_HELPER__;
+  assert.ok(t, '__WTG1000_TAWS_HELPER__ must be exposed');
+  // Phase state machine
+  let s = t.wteNcrPhaseStep(undefined, true, 0, 0);
+  assert.deepEqual([s.sawGround, s.done], [true, false], 'on ground: armed');
+  s = t.wteNcrPhaseStep(s, false, 400, 0.8);
+  assert.equal(s.done, false, 'climb-out below 700 ft within 2 NM: stock alert active');
+  s = t.wteNcrPhaseStep(s, false, 750, 1.5);
+  assert.equal(s.done, true, 'above 700 ft AGL: departure over');
+  s = t.wteNcrPhaseStep(s, false, 400, 1.0);
+  assert.equal(s.done, true, 'back low near the origin (approach): still over');
+  s = t.wteNcrPhaseStep(s, true, 0, 0);
+  assert.equal(s.done, false, 'landing re-arms for the next takeoff');
+  assert.equal(t.wteNcrPhaseStep({ sawGround: true, done: false }, false, 500, 2.5).done, true, 'beyond 2 NM: over');
+  assert.equal(t.wteNcrPhaseStep(undefined, false, 400, 0.5).done, true, 'in-air start: never a departure');
+  // Prototype patch on a stand-in for Asobo's DistanceFromOriginXMLElement
+  class FakeDist { getValue() { return 1.2; } }
+  assert.equal(t.installTawsDontSinkTakeoffOnly(FakeDist), true);
+  const el = new FakeDist();
+  simvars['SIM ON GROUND'] = 1; simvars['PLANE ALT ABOVE GROUND'] = 0;
+  assert.equal(el.getValue(), 1.2);
+  simvars['SIM ON GROUND'] = 0; simvars['PLANE ALT ABOVE GROUND'] = 300;
+  assert.equal(el.getValue(), 1.2, 'climb-out: real distance (alert can fire)');
+  simvars['PLANE ALT ABOVE GROUND'] = 1200;
+  assert.ok(el.getValue() > 2, 'after 700 ft: reported far, alert off');
+  simvars['PLANE ALT ABOVE GROUND'] = 300;
+  assert.ok(el.getValue() > 2, 'on final at 300 ft: alert stays off');
+  assert.equal(t.installTawsDontSinkTakeoffOnly(FakeDist), true, 'idempotent');
+  simvars['SIM ON GROUND'] = 0; simvars['PLANE ALT ABOVE GROUND'] = 0;
+});
+
 test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   const h = sandbox.__WTG1000_G36_HELPER__;
   assert.ok(h, '__WTG1000_G36_HELPER__ must be exposed');
