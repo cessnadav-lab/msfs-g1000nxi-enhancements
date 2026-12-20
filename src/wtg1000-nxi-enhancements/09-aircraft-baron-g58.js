@@ -105,26 +105,25 @@
             '</LeanPage>'
         ].join('\n');
 
-        const totalFfExpr = '<Add><Simvar name="ENG FUEL FLOW GPH:1" unit="gallons per hour"/><Simvar name="ENG FUEL FLOW GPH:2" unit="gallons per hour"/></Add>';
         const galRemExpr = '<Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>';
-        const fuelValidCond = '<And><Greater>' + totalFfExpr + '<Constant>0.2</Constant></Greater><Greater>' + galRemExpr + '<Constant>0</Constant></Greater></And>';
         const sysXml = [
             '<SystemPage>',
             manGaugeXml,
             rpmGaugeXml,
+            // Layout per the Garmin G58 NXi System page (Figure 3-3): L/R columns under each heading.
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-------</Left><Center>System</Center><Right>-------</Right></Text>',
-            '<Text><Left><ToFixed precision="0"><Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/></ToFixed></Left><Center>OIL \u00B0C</Center><Right><ToFixed precision="0"><Simvar name="GENERAL ENG OIL TEMPERATURE:2" unit="celsius"/></ToFixed></Right></Text>',
-            '<Text><Left><ToFixed precision="0"><Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/></ToFixed></Left><Center>OIL PSI</Center><Right><ToFixed precision="0"><Simvar name="GENERAL ENG OIL PRESSURE:2" unit="psi"/></ToFixed></Right></Text>',
-            '<Text><Left><ToFixed precision="1"><Simvar name="FUEL LEFT QUANTITY" unit="gallons"/></ToFixed></Left><Center>FUEL GAL</Center><Right><ToFixed precision="1"><Simvar name="FUEL RIGHT QUANTITY" unit="gallons"/></ToFixed></Right></Text>',
-            '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Fuel Calc</Center><Right>-----</Right></Text>',
-            '<Text><Left>FFlow GPH</Left><Right><ToFixed precision="1">' + totalFfExpr + '</ToFixed></Right></Text>',
-            '<Text><Left>Gal Rem</Left><Right><ToFixed precision="1">' + galRemExpr + '</ToFixed></Right></Text>',
-            '<Text><Left>Gal Used</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/></ToFixed></Right></Text>',
-            '<Text><Left>Endur</Left><Right><If><Condition>' + fuelValidCond + '</Condition><Then><Add><ToFixed precision="1"><Divide>' + galRemExpr + totalFfExpr + '</Divide></ToFixed><Constant>h</Constant></Add></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
-            '<Text><Left>Range NM</Left><Right><If><Condition>' + fuelValidCond + '</Condition><Then><ToFixed precision="0"><Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + galRemExpr + totalFfExpr + '</Divide></Multiply></ToFixed></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
+            '<Text><Left>L</Left><Center>Oil</Center><Right>R</Right></Text>',
+            '<Text><Left><ToFixed precision="0"><Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/></ToFixed></Left><Center>\u00B0C</Center><Right><ToFixed precision="0"><Simvar name="GENERAL ENG OIL TEMPERATURE:2" unit="celsius"/></ToFixed></Right></Text>',
+            '<Text><Center>PSI</Center></Text>',
+            '<Text><Left><ToFixed precision="1"><Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/></ToFixed></Left><Right><ToFixed precision="1"><Simvar name="GENERAL ENG OIL PRESSURE:2" unit="psi"/></ToFixed></Right></Text>',
+            '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Fuel CALC</Center><Right>-----</Right></Text>',
+            '<Text><Left>GAL REM</Left><Right><ToFixed precision="1">' + galRemExpr + '</ToFixed></Right></Text>',
+            '<Text><Left>GAL Used</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/></ToFixed></Right></Text>',
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Electrical</Center><Right>-----</Right></Text>',
-            '<Text><Left><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/></ToFixed></Left><Center>ALT LOAD</Center><Right><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/></ToFixed></Right></Text>',
-            '<Text><Left><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/></ToFixed></Left><Center>VOLTS</Center><Right><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/></ToFixed></Right></Text>',
+            '<Text><Left>L</Left><Center>ALT Load %</Center><Right>R</Right></Text>',
+            '<Text><Left><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/></ToFixed></Left><Right><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/></ToFixed></Right></Text>',
+            '<Text><Left>L</Left><Center>Bus Volts</Center><Right>R</Right></Text>',
+            '<Text><Left><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/></ToFixed></Left><Right><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/></ToFixed></Right></Text>',
             '</SystemPage>'
         ].join('\n');
 
@@ -197,8 +196,38 @@
     const WTE_CUSTOM_GAUGE_RENDERERS = {};
     const WTE_TWIN_DIAL_IDS = { Piston_ManifoldGauge: 'man', Piston_RPMGauge: 'rpm' };
     // Other Garmin G58 EIS details the sim's config gets wrong (applied alongside the twin dials).
-    // Titles: Garmin labels oil pressure "OIL PRES".
-    const WTE_BARON_EIS_TITLES = { Piston_OilPressGauge: 'OIL PRES' };
+    // Titles as printed in the Garmin G58 NXi manual (Figure 3-2), by stock ID, else by title text.
+    const WTE_BARON_EIS_TITLES = { Piston_OilPressGauge: 'Oil PRES' };
+    const WTE_BARON_EIS_TITLE_TEXT = [
+        { re: /^OIL PRES/, title: 'Oil PRES' },
+        { re: /^OIL TEMP/, title: 'Oil TEMP' },
+        { re: /^ALT LOAD/, title: 'ALT Load' },
+        { re: /^FUEL QTY/, title: 'Fuel QTY GAL', clearUnit: true }
+    ];
+    // ALT Load (NXi Figure 3-2): green to 100 %, yellow 100-110 %; the bar ends at 110.
+    const WTE_BARON_ALTLOAD = {
+        min: 0, max: 110,
+        zones: [{ color: 'green', begin: 0, end: 100 }, { color: 'yellow', begin: 100, end: 110 }]
+    };
+
+    /** Sets a stock Engine-page gauge's title to the Garmin text; ALT Load also gets its 0-110 scale. */
+    function wteApplyBaronEisTitle(cfg) {
+        if (!cfg || typeof cfg.title !== 'string') return;
+        if (typeof WTE_BARON_EIS_TITLES[cfg.id] === 'string') { cfg.title = WTE_BARON_EIS_TITLES[cfg.id]; return; }
+        const text = cfg.title.toUpperCase().replace(/\s+/g, ' ').trim();
+        for (let i = 0; i < WTE_BARON_EIS_TITLE_TEXT.length; i++) {
+            const m = WTE_BARON_EIS_TITLE_TEXT[i];
+            if (!m.re.test(text)) continue;
+            cfg.title = m.title;
+            if (m.clearUnit) cfg.unit = '';
+            if (m.title === 'ALT Load') {
+                cfg.minimum = wteConstLogic(WTE_BARON_ALTLOAD.min);
+                cfg.maximum = wteConstLogic(WTE_BARON_ALTLOAD.max);
+                cfg.colorZones = WTE_BARON_ALTLOAD.zones.map(function (z) { return { color: z.color, begin: wteConstLogic(z.begin), end: wteConstLogic(z.end) }; });
+            }
+            return;
+        }
+    }
     // Fuel flow: Garmin shows "FFLOW" over "GPH", with a numeric readout (one decimal) for each engine.
     const WTE_FFLOW_NUMERIC_IDS = { Piston_FuelFlow: true };
     // Fuel quantity: Garmin labels the scale "0" and ">75", clear of the L/R pointers.
@@ -891,9 +920,7 @@
                     for (let i = 0; i < page.length; i++) {
                         const g = page[i];
                         const cfg = g && g.configuration;
-                        if (cfg && typeof WTE_BARON_EIS_TITLES[cfg.id] === 'string' && typeof cfg.title === 'string') {
-                            cfg.title = WTE_BARON_EIS_TITLES[cfg.id];
-                        }
+                        if (cfg && p === 0) wteApplyBaronEisTitle(cfg);
                         if (cfg && WTE_FFLOW_NUMERIC_IDS[cfg.id]) {
                             try { wteApplyBaronFuelFlowScale(cfg); } catch (e) {}
                         }

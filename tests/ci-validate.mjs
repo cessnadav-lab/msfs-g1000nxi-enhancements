@@ -344,6 +344,29 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
   }), true);
   assert.ok(g58_2024.leanPage[0].xml.includes('TwinCylinder'));
   assert.ok(g58_2024.systemPage[0].xml.includes('L:WT1000_Fuel_GalRemaining'));
+  // System page text and layout per the G58 NXi manual (Figure 3-3)
+  {
+    const sx = g58_2024.systemPage[0].xml;
+    for (const t of ['<Center>System</Center>', '<Center>Oil</Center>', '<Center>\u00B0C</Center>', '<Center>PSI</Center>', '<Center>Fuel CALC</Center>',
+                     '<Left>GAL REM</Left>', '<Left>GAL Used</Left>', '<Center>Electrical</Center>', '<Center>ALT Load %</Center>', '<Center>Bus Volts</Center>']) {
+      assert.ok(sx.includes(t), 'Baron System page has ' + t);
+    }
+    assert.ok(!/Endur|Range NM|FFlow GPH/i.test(sx), 'Baron System page has no ENDUR / Range / FFLOW rows (not in the NXi figure)');
+  }
+  // Engine page titles per the G58 NXi manual (Figure 3-2)
+  {
+    const ap = h.wteApplyBaronEisTitle;
+    assert.equal(typeof ap, 'function');
+    const mk = (id, title, unit) => ({ id, title, unit, minimum: { getValueAsNumber: () => 0 }, maximum: { getValueAsNumber: () => 100 }, colorZones: [] });
+    const op = mk('Piston_OilPressGauge', 'OIL PRESS', ''); ap(op); assert.equal(op.title, 'Oil PRES');
+    const ot = mk('X', 'OIL TEMP', ''); ap(ot); assert.equal(ot.title, 'Oil TEMP');
+    const fq = mk('Piston_FuelGauge', 'FUEL QTY', 'GAL'); ap(fq); assert.equal(fq.title, 'Fuel QTY GAL'); assert.equal(fq.unit, '');
+    const al = mk('X', 'ALT LOAD', ''); ap(al); assert.equal(al.title, 'ALT Load');
+    assert.equal(al.maximum.getValueAsNumber(), 110);
+    assert.equal(al.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber()).join(','), 'green:0-100,yellow:100-110');
+    ap(al); assert.equal(al.title, 'ALT Load', 'idempotent');
+    const cht = mk('X', 'CHT', ''); ap(cht); assert.equal(cht.title, 'CHT', 'other gauges untouched');
+  }
 
   const fuelEvents = [];
   const fuelMenu = new MockSoftKeyMenu();
@@ -414,6 +437,7 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(alt.configuration.title, 'ALT Load');
   assert.equal(volts.configuration.title, 'Bus Volts');
   assert.equal(fuel.configuration.title, 'Fuel QTY GAL');
+  assert.equal(fuel.configuration.unit, '', 'GAL is in the title, not repeated as the unit');
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { title: 'OIL TEMP', unit: '' } }), 'oiltemp');
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { id: 'Piston_OilTempGauge', title: 'x' } }), 'oiltemp');
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { title: 'Oil Temp', unit: '' } }), 'oiltemp', 'role match ignores case (idempotent)');

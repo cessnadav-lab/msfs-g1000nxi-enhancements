@@ -528,6 +528,7 @@
             case 'fuel': {
                 const f = WTE_G36_FUEL;
                 cfg.title = 'Fuel QTY GAL';
+                cfg.unit = '';                   // stock unit 'GAL' would print twice
                 cfg.minimum = wteConstLogic(f.min);
                 cfg.maximum = wteConstLogic(f.max);
                 cfg.graduationLength = (f.max - f.min) / 8;
