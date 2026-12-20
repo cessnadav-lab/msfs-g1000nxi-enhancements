@@ -438,6 +438,16 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(volts.configuration.title, 'Bus Volts');
   assert.equal(fuel.configuration.title, 'Fuel QTY GAL');
   assert.equal(fuel.configuration.unit, '', 'GAL is in the title, not repeated as the unit');
+  {
+    const L = num(11), R = num(22);
+    const fq = { gaugeType: 'DoubleHorizontal', configuration: { id: 'Piston_FuelGauge', title: 'FUEL QTY', unit: 'GAL', cursorText1: 'R', cursorText2: 'L', value1: R, value2: L, minimum: num(0), maximum: num(40), style: {} } };
+    h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: { enginePage: [fq] } } });
+    assert.equal(fq.configuration.cursorText1, 'L', 'L pointer on top (Garmin)');
+    assert.equal(fq.configuration.value1, L);
+    assert.equal(fq.configuration.value2, R);
+    h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: { enginePage: [fq] } } });
+    assert.equal(fq.configuration.value1, L, 'swap is idempotent');
+  }
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { title: 'OIL TEMP', unit: '' } }), 'oiltemp');
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { id: 'Piston_OilTempGauge', title: 'x' } }), 'oiltemp');
   assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { title: 'Oil Temp', unit: '' } }), 'oiltemp', 'role match ignores case (idempotent)');

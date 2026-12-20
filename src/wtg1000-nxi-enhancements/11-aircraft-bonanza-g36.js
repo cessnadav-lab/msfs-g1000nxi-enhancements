@@ -529,6 +529,11 @@
                 const f = WTE_G36_FUEL;
                 cfg.title = 'Fuel QTY GAL';
                 cfg.unit = '';                   // stock unit 'GAL' would print twice
+                // Garmin draws L above the bar and R below; the stock config has R as pointer 1 (top).
+                if (String(cfg.cursorText1).toUpperCase() === 'R' && String(cfg.cursorText2).toUpperCase() === 'L') {
+                    const v = cfg.value1; cfg.value1 = cfg.value2; cfg.value2 = v;
+                    cfg.cursorText1 = 'L'; cfg.cursorText2 = 'R';
+                }
                 cfg.minimum = wteConstLogic(f.min);
                 cfg.maximum = wteConstLogic(f.max);
                 cfg.graduationLength = (f.max - f.min) / 8;
