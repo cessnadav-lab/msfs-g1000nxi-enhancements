@@ -36,3 +36,14 @@ jobs:
 
       - name: Run deterministic property-based fuzz & edge-case suite
         run: node tests/ci-fuzz.mjs
+
+  build-instructor-station:
+    name: build-instructor-station
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile Failure Instructor Station (.exe) and run C# self-test
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File .\scripts\build-instructor-station.ps1

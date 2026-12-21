@@ -1,0 +1,910 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Garmin G1000 NXi — Avionics Failure Instructor Station</title>
+  <style>
+    :root {
+      --bg-cockpit: #080b11;
+      --bg-panel: #101622;
+      --bg-panel-elevated: #151d2d;
+      --bg-input: #0a0f18;
+      --border: #25324a;
+
+      --text: #eef3fb;
+      --text-sec: #a6b6cf;
+      --muted: #7688a6;
+
+      --cyan: #2ad8ff;
+      --cyan-dim: rgba(42, 216, 255, 0.14);
+      --green: #22e048;
+      --green-dim: rgba(34, 224, 72, 0.14);
+      --amber: #ffbf00;
+      --amber-dim: rgba(255, 191, 0, 0.15);
+      --red: #ff2d3b;
+      --red-dim: rgba(255, 45, 59, 0.18);
+
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", Consolas, "SF Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-cockpit);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.42;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* --- Sticky Top Bar --- */
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 200;
+      background: rgba(11, 16, 26, 0.97);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 9px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .brand-cluster {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .brand-title {
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #fff;
+      text-transform: uppercase;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .lan-chip {
+      display: none;
+      align-items: center;
+      gap: 5px;
+      padding: 1px 7px;
+      border-radius: 4px;
+      border: 1px solid rgba(42, 216, 255, 0.35);
+      background: var(--cyan-dim);
+      color: var(--cyan);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .lan-chip.visible { display: inline-flex; }
+    .lan-chip:hover { filter: brightness(1.15); }
+
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid var(--border);
+      background: #0c121d;
+      color: var(--text-sec);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--amber);
+    }
+    .conn-ok { border-color: rgba(34,224,72,0.45); color: var(--green); background: var(--green-dim); }
+    .conn-ok .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .conn-warn { border-color: rgba(255,191,0,0.45); color: var(--amber); background: var(--amber-dim); }
+    .conn-warn .dot { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+
+    .lru-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(34, 224, 72, 0.16);
+      color: var(--green);
+      border: 1px solid rgba(34, 224, 72, 0.38);
+    }
+    .lru-pill.has-fail {
+      background: var(--red-dim);
+      color: #ff949c;
+      border-color: var(--red);
+    }
+
+    .telem-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .tbox {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 3px 8px;
+      min-width: 66px;
+    }
+    .tbox-lbl {
+      font-size: 9px;
+      text-transform: uppercase;
+      color: var(--muted);
+      letter-spacing: 0.05em;
+      font-weight: 600;
+    }
+    .tbox-val {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--cyan);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Buttons */
+    .btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--bg-panel-elevated);
+      color: var(--text);
+      border-radius: 5px;
+      padding: 7px 12px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: all 0.12s ease;
+      touch-action: manipulation;
+    }
+    .btn:hover { filter: brightness(1.14); border-color: #3d5278; }
+    .btn:active { transform: translateY(1px); }
+    .btn-xs { padding: 5px 10px; font-size: 11.5px; }
+    .btn-clear {
+      background: #153822;
+      border-color: var(--green);
+      color: #caffd6;
+      font-weight: 700;
+    }
+    .btn-disp-backup {
+      background: #2b1116;
+      border: 2px solid #9e2230;
+      color: #ffc2c8;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+    .btn-disp-backup.active {
+      background: #e01e2b;
+      border-color: #ff8e97;
+      color: #ffffff;
+      box-shadow: 0 0 14px rgba(255, 45, 59, 0.72);
+    }
+    .btn-fail-now {
+      background: #2b141a;
+      border-color: #7c2430;
+      color: #ffb8bf;
+    }
+    .btn-active-fail {
+      background: var(--red);
+      border-color: #ff7a84;
+      color: #fff;
+      font-weight: 700;
+    }
+    .btn-filter {
+      background: var(--bg-input);
+      border-color: var(--border);
+      color: var(--text-sec);
+    }
+    .btn-filter.active {
+      background: var(--red-dim);
+      border-color: var(--red);
+      color: #ff9ca4;
+    }
+
+    /* Main Container */
+    main.container {
+      max-width: 1520px;
+      margin: 0 auto;
+      padding: 16px 18px 48px 18px;
+    }
+
+    .top-banners {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 1024px) {
+      .top-banners { grid-template-columns: 1fr; }
+    }
+
+    .card-box {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .sec-title {
+      margin: 0 0 10px 0;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cyan);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Quick Scenarios Grid */
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 8px;
+    }
+    .preset-btn {
+      text-align: left;
+      background: #0c1320;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 9px 11px;
+      cursor: pointer;
+      color: var(--text);
+      transition: all 0.12s ease;
+      touch-action: manipulation;
+    }
+    .preset-btn:hover { border-color: var(--cyan); background: #131d2f; }
+    .preset-btn.is-active {
+      border-color: var(--red);
+      background: linear-gradient(180deg, rgba(84,18,28,0.75) 0%, rgba(18,22,34,0.95) 100%);
+      box-shadow: 0 0 10px rgba(255, 45, 59, 0.28);
+    }
+    .preset-btn strong { display: block; font-size: 12.5px; color: #fff; margin-bottom: 2px; }
+    .preset-btn span { font-size: 11px; color: var(--muted); }
+    .preset-btn.is-active span { color: #ffb8bf; }
+
+    /* Active Alerts Panel */
+    .alert-list {
+      max-height: 245px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .alert-row {
+      background: #0a0e16;
+      border-left: 3px solid var(--amber);
+      padding: 6px 10px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .alert-row b { color: var(--amber); }
+    .alert-empty {
+      color: var(--green);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      padding: 10px 4px;
+    }
+
+    /* Specific System Failures Header & Filter Bar */
+    .systems-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .systems-heading {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--cyan);
+    }
+    .filter-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .filter-input {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      padding: 5px 10px;
+      width: 220px;
+      outline: none;
+    }
+    .filter-input:focus { border-color: var(--cyan); }
+
+    /* Category Sections & Component Cards */
+    .cat-section { margin-top: 16px; }
+    .cat-section.hidden { display: none; }
+    .cat-header {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin: 0 0 9px 0;
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--border);
+      color: #fff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .comp-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(305px, 1fr));
+      gap: 10px;
+    }
+    .comp-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 9px;
+      transition: border-color 0.15s ease;
+    }
+    .comp-card.hidden { display: none; }
+    .comp-card.is-failed {
+      border-color: var(--red);
+      background: linear-gradient(180deg, rgba(64,14,22,0.72) 0%, rgba(18,22,34,0.95) 100%);
+    }
+    .comp-card.is-cascaded {
+      border-color: var(--amber);
+      background: linear-gradient(180deg, rgba(60,44,10,0.55) 0%, rgba(18,22,34,0.95) 100%);
+    }
+    .comp-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .comp-code { font-family: var(--font-mono); font-size: 13.5px; font-weight: 700; color: #fff; }
+    .comp-name { font-size: 11.5px; color: var(--text-sec); }
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .b-ok { background: rgba(34,224,72,0.14); color: var(--green); border: 1px solid rgba(34,224,72,0.4); }
+    .b-fail { background: rgba(255,45,59,0.22); color: #ff8089; border: 1px solid var(--red); }
+    .b-casc { background: rgba(255,191,0,0.18); color: var(--amber); border: 1px solid var(--amber); }
+    .comp-desc {
+      font-size: 11.5px;
+      color: #c5d2e8;
+      background: rgba(0,0,0,0.28);
+      border-radius: 4px;
+      padding: 6px 8px;
+      border-left: 2px solid #35496b;
+    }
+    .comp-actions .btn {
+      width: 100%;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+
+    @media (max-width: 720px) {
+      header.topbar { padding: 8px 10px; }
+      main.container { padding: 12px 10px 40px 10px; }
+      .comp-grid { grid-template-columns: 1fr; }
+      .preset-grid { grid-template-columns: 1fr 1fr; }
+      .filter-input { width: 160px; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="brand-cluster">
+      <div>
+        <div class="brand-title">GARMIN G1000 NXi &mdash; FAILURE INSTRUCTOR STATION</div>
+        <div class="brand-sub">
+          <span>36-Component Avionics Failure Console (190-02177-00)</span>
+          <button class="lan-chip" id="lanChip" onclick="copyLanUrl()" title="Open this URL on an iPad, phone, or second PC on your local Wi-Fi">
+            <span id="lanChipText"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="conn-pill conn-warn" id="connPill">
+        <span class="dot"></span>
+        <span id="connText">CONNECTING...</span>
+      </div>
+
+      <span class="lru-pill" id="lruPill">21/21 LRU OK</span>
+    </div>
+
+    <div class="telem-strip">
+      <div class="tbox"><div class="tbox-lbl">ACFT</div><div class="tbox-val" id="tAcft">---</div></div>
+      <div class="tbox"><div class="tbox-lbl">HDG</div><div class="tbox-val" id="tHdg">---&deg;</div></div>
+      <div class="tbox"><div class="tbox-lbl">ALT MSL</div><div class="tbox-val" id="tAlt">---- FT</div></div>
+      <div class="tbox"><div class="tbox-lbl">IAS</div><div class="tbox-val" id="tIas">--- KT</div></div>
+      <div class="tbox"><div class="tbox-lbl">VS</div><div class="tbox-val" id="tVs">--- FPM</div></div>
+      <div class="tbox"><div class="tbox-lbl">CDI / AP</div><div class="tbox-val" id="tCdiAp">---</div></div>
+      <button class="btn btn-xs btn-disp-backup" id="btnHeaderDisplayBackup" onclick="toggleComp('DISPLAY_BACKUP')" title="Toggles Audio Panel red DISPLAY BACKUP button (manual Reversionary Mode)">DISPLAY BACKUP: OFF</button>
+      <button class="btn btn-xs btn-clear" onclick="clearAllFailures()">CLEAR ALL FAILURES</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- TOP ROW: Quick Scenarios + Live Annunciations -->
+    <div class="top-banners">
+      <div class="card-box">
+        <div class="sec-title">
+          <span>Quick Scenarios</span>
+          <span style="font-size:11px;color:var(--muted);text-transform:none;">1-click IFR checkride presets (replaces current faults)</span>
+        </div>
+        <div class="preset-grid" id="presetGrid"></div>
+      </div>
+
+      <div class="card-box">
+        <div class="sec-title">
+          <span>Active G1000 Cockpit Annunciations &amp; Alerts</span>
+          <span id="gpsModePill" style="font-size:11px;color:var(--green);">ACTIVE GPS1 (3D DIFF NAV)</span>
+        </div>
+        <div class="alert-list" id="alertList">
+          <div class="alert-empty">&#10004; ALL AVIONICS NORMAL &mdash; NO ACTIVE ALERTS</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SPECIFIC SYSTEM FAILURES -->
+    <div class="systems-toolbar">
+      <div class="systems-heading">Specific System Failures (36 Components)</div>
+      <div class="filter-controls">
+        <input id="filterInput" class="filter-input" type="search" placeholder="Filter by code, name, effect..." oninput="applyFilters()" />
+        <button id="btnActiveOnly" class="btn btn-xs btn-filter" onclick="toggleActiveOnly()">Active Faults Only</button>
+      </div>
+    </div>
+
+    <div id="categoriesRoot"></div>
+  </main>
+
+  <script>
+    /* --- 36 Garmin G1000 NXi Avionics Failure Definitions (190-02177-00 Rev. A) --- */
+    const COMPONENTS = [
+      // Category A: Flight Instruments, AHRS & Air Data
+      { id: 'GRS1', mask: 'lru', bit: 13, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'GRS1 (AHRS)', name: 'Attitude & Heading Reference', desc: 'Red X on Attitude (ATTITUDE FAIL), Heading, Turn Rate; FD hidden; AP disconnects; GRS1 MANIFEST alert.' },
+      { id: 'GMU1', mask: 'lru', bit: 10, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'GMU1 (MAG)', name: 'GMU 44 Magnetometer', desc: 'Heading Red X ONLY (AHRS no-Mag mode: Pitch & Roll stay VALID!); compass numbers/bug hidden; HDG FAULT alert.' },
+      { id: 'AHRS_ALIGN', mask: 'extra', bit: 7, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'AHRS ALIGN', name: 'In-Flight AHRS Re-Alignment', desc: '"AHRS ALIGN: Keep Wings Level" banner on Attitude + Heading Red X; AP disconnects.' },
+      { id: 'GDC1', mask: 'lru', bit: 2, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'GDC1 (ADC)', name: 'Air Data Computer (Complete)', desc: 'Red X on Airspeed, Altimeter, VSI, TAS, and OAT; AP disconnects; GDC1 MANIFEST + AHRS1 TAS + XPDR1 PRES ALT alerts.' },
+      { id: 'ADC_IAS', mask: 'extra', bit: 5, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'ADC IAS', name: 'Airspeed Sensor Channel', desc: 'Red X on Airspeed (IAS) & TAS only; Altimeter & VSI remain valid; AP disconnects; AHRS1 TAS alert.' },
+      { id: 'ADC_ALT', mask: 'extra', bit: 6, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'ADC ALT/VS', name: 'Altitude / VSI Sensor Channel', desc: 'Red X on Altimeter & Vertical Speed only; IAS remains valid; AP disconnects; XPDR1 PRES ALT alert.' },
+      { id: 'OAT', mask: 'extra', bit: 4, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'OAT PROBE', name: 'Outside Air Temp Sensor', desc: 'Red X on OAT & TAS boxes only; IAS, Altimeter & VSI remain valid; GDC1 OAT alert.' },
+      { id: 'PITOT_BLOCKED', mask: 'extra', bit: 13, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'PITOT ICE (NO X)', name: 'Insidious Pitot Ram+Drain Block', desc: 'NO Red X! Trapped pitot pressure makes IAS act like an altimeter (increases dangerously in a climb, drops in descent).' },
+      { id: 'STATIC_BLOCKED', mask: 'extra', bit: 14, cat: 'Flight Instruments, ADAHRS & Air Data', code: 'STATIC BLOCK (NO X)', name: 'Insidious Static Port Blockage', desc: 'NO Red X! Altimeter freezes, VSI reads 0 FPM, and IAS underreads on climb / overreads on descent.' },
+
+      // Category B: GPS, WAAS & RAIM Navigation Integrity
+      { id: 'GPS1', mask: 'lru', bit: 11, cat: 'GPS, WAAS & RAIM Navigation Integrity', code: 'GPS1 RX', name: 'Primary GPS/WAAS Receiver #1', desc: 'Seamless failover to GPS2 if healthy; GPS1 SERVICE + AHRS1 GPS backup source alerts; GPS1 red X on System Status.' },
+      { id: 'GPS2', mask: 'lru', bit: 12, cat: 'GPS, WAAS & RAIM Navigation Integrity', code: 'GPS2 RX', name: 'Secondary GPS/WAAS Receiver #2', desc: 'GPS2 SERVICE + AHRS1 GPS lost backup alerts. Failing BOTH GPS1+GPS2 triggers GPS LOI + Dead Reckoning (DR) or NO GPS POSITION!' },
+      { id: 'WAAS', mask: 'extra', bit: 0, cat: 'GPS, WAAS & RAIM Navigation Integrity', code: 'WAAS / SBAS', name: 'WAAS Differential Signal Loss', desc: 'Degrades to 3D NAV (SBAS Disabled); on LPV/LP+V/LNAV+V inhibits GP vertical diamond and posts APR DWNGRADE.' },
+      { id: 'RAIM', mask: 'extra', bit: 1, cat: 'GPS, WAAS & RAIM Navigation Integrity', code: 'RAIM / LOI', name: 'GPS Loss of Integrity (LOI)', desc: 'Yellow GPS LOI pill on HSI + LOI alert ("Crosscheck with other NAVS"); hides CDI & posts ABORT APR on approach. Restoring shows 5s GPS INTEG OK.' },
+      { id: 'TAWS_FAIL', mask: 'extra', bit: 12, cat: 'GPS, WAAS & RAIM Navigation Integrity', code: 'TAWS / TERRAIN', name: 'TAWS Terrain Awareness Fault', desc: 'Amber TAWS FAIL banner on Attitude Indicator + TERRAIN FAIL system advisory.' },
+
+      // Category C: Integrated Avionics, Radios & Audio
+      { id: 'GIA1', mask: 'lru', bit: 7, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'GIA1 UNIT', name: 'Integrated Avionics Unit #1', desc: 'Cascades to COM1, NAV1, GS1 & GPS1 (fails over to GPS2); red AFCS badge & AP disconnect; GIA1 SERVICE + FAILED PATH.' },
+      { id: 'GIA2', mask: 'lru', bit: 8, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'GIA2 UNIT', name: 'Integrated Avionics Unit #2', desc: 'Cascades to COM2, NAV2, GS2 & GPS2; red AFCS badge & AP disconnect; GIA2 SERVICE + FAILED PATH.' },
+      { id: 'COM1', mask: 'lru', bit: 0, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'COM1 VHF', name: 'VHF Comm Transceiver #1', desc: 'Red X over COM1 frequency box; COM1 SERVICE alert.' },
+      { id: 'COM2', mask: 'lru', bit: 1, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'COM2 VHF', name: 'VHF Comm Transceiver #2', desc: 'Red X over COM2 frequency box; COM2 SERVICE alert.' },
+      { id: 'NAV1', mask: 'extra', bit: 2, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'NAV1 VOR/LOC', name: 'VHF Nav / Localizer #1', desc: 'Red X over NAV1 frequency box; hides NAV1 CDI & Bearing Pointer 1; NAV1 SERVICE alert.' },
+      { id: 'NAV2', mask: 'extra', bit: 3, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'NAV2 VOR/LOC', name: 'VHF Nav / Localizer #2', desc: 'Red X over NAV2 frequency box; hides NAV2 CDI & Bearing Pointer 2; NAV2 SERVICE alert.' },
+      { id: 'GS1', mask: 'lru', bit: 14, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'GS1 RCVR', name: 'ILS Glideslope Receiver #1', desc: 'Red X on vertical deviation bar when LOC1 active; inhibits AP Glideslope capture; G/S1 FAIL alert.' },
+      { id: 'GS2', mask: 'lru', bit: 15, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'GS2 RCVR', name: 'ILS Glideslope Receiver #2', desc: 'Red X on vertical deviation bar when LOC2 active; inhibits AP Glideslope capture; G/S2 FAIL alert.' },
+      { id: 'GMA1', mask: 'lru', bit: 9, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'GMA1 AUDIO', name: 'GMA 1347 Audio Panel', desc: 'Audio Fail-Safe hardwires pilot headset to COM1 only; GMA1 FAIL alert.' },
+      { id: 'COM1_PTT', mask: 'extra', bit: 9, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'COM1 STUCK MIC', name: 'COM1 Push-To-Talk Stuck', desc: 'TX STUCK badge on COM1 + COM1 PTT ("COM1 push-to-talk key is stuck") alert.' },
+      { id: 'COM2_PTT', mask: 'extra', bit: 10, cat: 'Integrated Avionics (GIA), Radios & Audio', code: 'COM2 STUCK MIC', name: 'COM2 Push-To-Talk Stuck', desc: 'TX STUCK badge on COM2 + COM2 PTT ("COM2 push-to-talk key is stuck") alert.' },
+
+      // Category D: Transponder, Traffic & Datalink
+      { id: 'GTX1', mask: 'lru', bit: 20, cat: 'Transponder, Traffic & Weather Datalink', code: 'GTX1 XPDR', name: 'GTX 335R/345R Transponder', desc: 'XPDR box replaced by yellow "XPDR FAIL" with Red X (Table 1-1); XPDR1 FAIL alert.' },
+      { id: 'GTS800', mask: 'lru', bit: 19, cat: 'Transponder, Traffic & Weather Datalink', code: 'GTS800 TAS', name: 'GTS 800 Traffic Advisory', desc: 'GTS800 red X on System Status + TRAFFIC FAIL system advisory.' },
+      { id: 'GDL69', mask: 'lru', bit: 3, cat: 'Transponder, Traffic & Weather Datalink', code: 'GDL69 XM', name: 'GDL 69A SiriusXM Datalink', desc: 'GDL69 red X on System Status + GDL69 FAIL system advisory.' },
+
+      // Category E: Engine & Airframe
+      { id: 'GEA1', mask: 'lru', bit: 6, cat: 'Engine & Airframe Indication (EIS)', code: 'GEA1 EIS', name: 'GEA 71 Engine & Airframe Unit', desc: 'Red Xs across all EIS gauges (RPM, Oil/FFlow, EGT/CHT, Fuel Qty, Vac/Elec) + GEA1 MANIFEST alert.' },
+
+      // Category F: GFC 700 Autopilot & Displays
+      { id: 'GSA_PTCH', mask: 'lru', bit: 16, cat: 'GFC 700 Autopilot & GDU Displays', code: 'GSA PTCH', name: 'Pitch Servo Fault', desc: 'Red "PTCH" in AFCS Status Box (Table 7-6); AP disconnects & cannot engage.' },
+      { id: 'GSA_ROLL', mask: 'lru', bit: 17, cat: 'GFC 700 Autopilot & GDU Displays', code: 'GSA ROLL', name: 'Roll Servo Fault', desc: 'Red "ROLL" in AFCS Status Box (Table 7-6); AP disconnects & cannot engage.' },
+      { id: 'GSA_PTRIM', mask: 'lru', bit: 18, cat: 'GFC 700 Autopilot & GDU Displays', code: 'GSA P-TRIM', name: 'Pitch Trim Servo Fault', desc: 'Red "PTRM" in AFCS Status Box (Table 7-6); auto-trim inoperative.' },
+      { id: 'AFCS_PFT', mask: 'extra', bit: 11, cat: 'GFC 700 Autopilot & GDU Displays', code: 'AFCS PFT', name: 'AFCS Pre-Flight Test Fail', desc: 'Red "PFT" in AFCS Status Box; Autopilot inoperative.' },
+      { id: 'GDU1', mask: 'lru', bit: 4, cat: 'GFC 700 Autopilot & GDU Displays', code: 'GDU1 PFD1', name: 'Primary Flight Display Failure', desc: 'PFD1 screen blacks out; COM1 & NAV1 flagged Red X + XTALK ERROR. Surviving MFD stays normal until pilot presses red DISPLAY BACKUP button.' },
+      { id: 'GDU2', mask: 'lru', bit: 5, cat: 'GFC 700 Autopilot & GDU Displays', code: 'GDU2 MFD1', name: 'Multi-Function Display Failure', desc: 'MFD1 screen blacks out; COM2 & NAV2 flagged Red X + XTALK ERROR. Surviving PFD stays normal until pilot presses red DISPLAY BACKUP button.' },
+      { id: 'DISPLAY_BACKUP', mask: 'extra', bit: 8, cat: 'GFC 700 Autopilot & GDU Displays', code: 'DISPLAY BACKUP', name: 'Red DISPLAY BACKUP Button', desc: 'Manual Reversionary Mode (synced with Audio Panel red DISPLAY BACKUP button): all operative displays show PFD + EIS + Inset Map.' }
+    ];
+
+    const PRESETS = [
+      { title: 'AHRS Attitude Fail (GRS1)', sub: 'Classic IFR partial panel: Attitude & HDG Red X', lru: (1<<13), extra: 0 },
+      { title: 'ADC Total Fail (GDC1)', sub: 'IAS, ALT, VSI, TAS & OAT Red X + AP off', lru: (1<<2), extra: 0 },
+      { title: 'Pitot Icing Blockage', sub: 'Insidious: No Red X — IAS rises in climb!', lru: 0, extra: (1<<13) },
+      { title: 'Static Port Blockage', sub: 'Insidious: No Red X — ALT frozen, VSI = 0', lru: 0, extra: (1<<14) },
+      { title: 'Magnetometer Fault (GMU1)', sub: 'HDG Red X only; Attitude stays valid!', lru: (1<<10), extra: 0 },
+      { title: 'Dual GPS Loss (DR / NO POS)', sub: 'GPS1+GPS2 fail: GPS LOI + DR or ABORT APR', lru: (1<<11)|(1<<12), extra: 0 },
+      { title: 'WAAS Loss on LPV', sub: '3D NAV only: APR DWNGRADE to LNAV mins', lru: 0, extra: (1<<0) },
+      { title: 'RAIM Integrity Loss (LOI)', sub: 'Yellow GPS LOI pill + crosscheck NAVs', lru: 0, extra: (1<<1) },
+      { title: 'GIA1 Unit Failure', sub: 'Cascades COM1/NAV1/GS1/GPS1 -> GPS2 failover', lru: (1<<7), extra: 0 },
+      { title: 'PFD1 Screen Fail (GDU1)', sub: 'PFD dark + COM1/NAV1 X (press DISPLAY BACKUP)', lru: (1<<4), extra: 0 },
+      { title: 'MFD1 Screen Fail (GDU2)', sub: 'MFD dark + COM2/NAV2 X (press DISPLAY BACKUP)', lru: (1<<5), extra: 0 },
+      { title: 'AP Pitch Servo Fault', sub: 'Red PTCH in AFCS box + AP disconnect', lru: (1<<16), extra: 0 }
+    ];
+
+    let latestState = { lruMask: 0, extraMask: 0, effectiveLruMask: 0, lanUrl: '' };
+    let activeOnlyFilter = false;
+    let lanCopyFeedbackUntil = 0;
+
+    function initUi() {
+      const pg = document.getElementById('presetGrid');
+      pg.innerHTML = PRESETS.map((p, idx) =>
+        `<button class="preset-btn" id="preset-${idx}" onclick="applyPreset(${idx})"><strong>${p.title}</strong><span>${p.sub}</span></button>`
+      ).join('');
+
+      const cats = [];
+      for (const c of COMPONENTS) {
+        if (!cats.includes(c.cat)) cats.push(c.cat);
+      }
+
+      const root = document.getElementById('categoriesRoot');
+      root.innerHTML = cats.map((cat, cIdx) => {
+        const items = COMPONENTS.filter(c => c.cat === cat);
+        return `<div class="cat-section" id="cat-${cIdx}">
+          <div class="cat-header"><span>${cat}</span><span style="font-size:12px;color:var(--muted);">${items.length} components</span></div>
+          <div class="comp-grid">
+            ${items.map(c => `
+              <div class="comp-card" id="card-${c.id}" data-cat="${cIdx}">
+                <div>
+                  <div class="comp-top">
+                    <div>
+                      <div class="comp-code">${c.code}</div>
+                      <div class="comp-name">${c.name}</div>
+                    </div>
+                    <span class="badge b-ok" id="badge-${c.id}">OPERATIONAL</span>
+                  </div>
+                  <div class="comp-desc" style="margin-top:6px;">${c.desc}</div>
+                </div>
+                <div class="comp-actions">
+                  <button class="btn btn-fail-now" id="btn-${c.id}" onclick="toggleComp('${c.id}')">FAIL COMPONENT</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>`;
+      }).join('');
+    }
+
+    async function postAction(payload) {
+      try {
+        const res = await fetch('/api/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          const st = await res.json();
+          renderState(st);
+        }
+      } catch (e) {}
+    }
+
+    function toggleComp(id) {
+      const c = COMPONENTS.find(x => x.id === id);
+      if (!c) return;
+      const curMask = c.mask === 'lru' ? (latestState.lruMask || 0) : (latestState.extraMask || 0);
+      const isDirectFail = (curMask & (1 << c.bit)) !== 0;
+      postAction({ cmd: 'setBit', mask: c.mask, bit: c.bit, value: !isDirectFail });
+    }
+
+    function applyPreset(idx) {
+      const p = PRESETS[idx];
+      if (!p) return;
+      const curLru = latestState.lruMask || 0;
+      const curExtraNoBkp = (latestState.extraMask || 0) & ~(1 << 8);
+      if (curLru === p.lru && curExtraNoBkp === p.extra) {
+        clearAllFailures();
+      } else {
+        postAction({ cmd: 'setMasks', lruMask: p.lru, extraMask: p.extra });
+      }
+    }
+
+    function clearAllFailures() {
+      postAction({ cmd: 'resetAll' });
+    }
+
+    function toggleActiveOnly() {
+      activeOnlyFilter = !activeOnlyFilter;
+      document.getElementById('btnActiveOnly').classList.toggle('active', activeOnlyFilter);
+      applyFilters();
+    }
+
+    function applyFilters() {
+      const q = (document.getElementById('filterInput').value || '').trim().toLowerCase();
+      const visiblePerCat = {};
+      for (const c of COMPONENTS) {
+        const card = document.getElementById('card-' + c.id);
+        if (!card) continue;
+        const isFault = card.classList.contains('is-failed') || card.classList.contains('is-cascaded');
+        const matchesQuery = !q
+          || c.code.toLowerCase().includes(q)
+          || c.name.toLowerCase().includes(q)
+          || c.desc.toLowerCase().includes(q)
+          || c.cat.toLowerCase().includes(q)
+          || c.id.toLowerCase().includes(q);
+        const show = matchesQuery && (!activeOnlyFilter || isFault);
+        card.classList.toggle('hidden', !show);
+        const ci = card.getAttribute('data-cat');
+        if (show) visiblePerCat[ci] = (visiblePerCat[ci] || 0) + 1;
+      }
+      document.querySelectorAll('.cat-section').forEach(sec => {
+        const ci = sec.id.replace('cat-', '');
+        sec.classList.toggle('hidden', !visiblePerCat[ci]);
+      });
+    }
+
+    function copyLanUrl() {
+      if (!latestState.lanUrl) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(latestState.lanUrl).catch(() => {});
+      }
+      lanCopyFeedbackUntil = Date.now() + 1800;
+      document.getElementById('lanChipText').textContent = 'Copied: ' + latestState.lanUrl;
+    }
+
+    function computeClientAlerts(lru, extra) {
+      const hasL = b => (lru & (1 << b)) !== 0;
+      const hasE = b => (extra & (1 << b)) !== 0;
+      const out = [];
+      const gia1 = hasL(7), gia2 = hasL(8), gdu1 = hasL(4), gdu2 = hasL(5);
+      const gps1 = hasL(11) || gia1, gps2 = hasL(12) || gia2;
+      if (gdu1 || gdu2) { out.push(['XTALK ERROR', 'A flight display crosstalk error has occurred.']); out.push(['FAILED PATH', 'A data path has failed.']); }
+      if (gia1) out.push(['GIA1 SERVICE', 'GIA1 needs service. Return the unit for repair.']);
+      if (gia2) out.push(['GIA2 SERVICE', 'GIA2 needs service. Return the unit for repair.']);
+      if (hasL(0) && !gia1 && !gdu1) out.push(['COM1 SERVICE', 'COM1 needs service. Return unit for repair.']);
+      if (hasL(1) && !gia2 && !gdu2) out.push(['COM2 SERVICE', 'COM2 needs service. Return unit for repair.']);
+      if (hasE(9)) out.push(['COM1 PTT', 'COM1 push-to-talk key is stuck.']);
+      if (hasE(10)) out.push(['COM2 PTT', 'COM2 push-to-talk key is stuck.']);
+      if (hasE(2) && !gia1 && !gdu1) out.push(['NAV1 SERVICE', 'NAV1 needs service. Return unit for repair.']);
+      if (hasE(3) && !gia2 && !gdu2) out.push(['NAV2 SERVICE', 'NAV2 needs service. Return unit for repair.']);
+      if (hasL(14) && !gia1) out.push(['G/S1 FAIL', 'G/S1 is inoperative.']);
+      if (hasL(15) && !gia2) out.push(['G/S2 FAIL', 'G/S2 is inoperative.']);
+      if (hasL(2)) out.push(['GDC1 MANIFEST', 'GDC1 software mismatch, communication halted.']);
+      if ((hasL(2) || hasE(5)) && !hasL(13)) out.push(['AHRS1 TAS', 'AHRS1 not receiving airspeed.']);
+      if ((hasL(2) || hasE(6)) && !hasL(20)) out.push(['XPDR1 PRES ALT', 'Transponder: ADS-B no pressure altitude.']);
+      if (hasE(4) && !hasL(2)) out.push(['GDC1 OAT', 'Outside air temperature probe fault.']);
+      if (hasL(13)) out.push(['GRS1 MANIFEST', 'GRS1 software mismatch, communication halted.']);
+      else if (gps1 && gps2 && (hasL(2) || hasE(5))) out.push(['AHRS1 FAULT', 'AHRS1 not receiving airspeed or GPS information.']);
+      if (hasL(10) && !hasL(13)) out.push(['HDG FAULT', 'AHRS1 magnetometer fault has occurred.']);
+      if (hasL(6)) out.push(['GEA1 MANIFEST', 'GEA1 software mismatch, communication halted.']);
+      if (hasL(9)) out.push(['GMA1 FAIL', 'GMA1 is inoperative. Fail-safe audio on COM1.']);
+      if (hasL(20)) out.push(['XPDR1 FAIL', 'XPDR1 is inoperative.']);
+      if (hasL(3)) out.push(['GDL69 FAIL', 'GDL 69 has failed.']);
+      if (hasL(19)) out.push(['TRAFFIC FAIL', 'Traffic device has failed.']);
+      if (gps1 && gps2) {
+        out.push(['GPS NAV LOST', 'Loss of GPS navigation. GPS fail.']);
+        out.push(['AHRS1 GPS', 'AHRS1 not receiving any GPS information.']);
+        if (!hasL(20)) out.push(['XPDR1 ADS-B NO POS', 'Transponder: ADS-B is not transmitting position.']);
+      } else if (gps1) {
+        if (!gia1) out.push(['GPS1 SERVICE', 'GPS1 needs service. Return unit for repair.']);
+        out.push(['AHRS1 GPS', 'AHRS1 using backup GPS source.']);
+      } else if (gps2) {
+        if (!gia2) out.push(['GPS2 SERVICE', 'GPS2 needs service. Return unit for repair.']);
+        out.push(['AHRS1 GPS', 'AHRS1 not receiving backup GPS information.']);
+      }
+      if (hasE(1) && !(gps1 && gps2)) out.push(['LOI', 'GPS integrity lost. Crosscheck with other NAVS.']);
+      if (hasE(0)) out.push(['WAAS DEGRADED', 'SBAS disabled (3D NAV); APR DWNGRADE on LPV/LP+V/LNAV+V.']);
+      if (hasL(16)) out.push(['AFCS PTCH', 'Pitch servo fault. Autopilot inoperative.']);
+      if (hasL(17)) out.push(['AFCS ROLL', 'Roll servo fault. Autopilot inoperative.']);
+      if (hasL(18)) out.push(['PTRM FAIL', 'Pitch trim servo fault.']);
+      if (hasE(11)) out.push(['AFCS PFT', 'AFCS pre-flight test has failed.']);
+      if (hasE(12)) out.push(['TERRAIN FAIL', 'Terrain awareness system has failed.']);
+      if (hasE(13)) out.push(['INSIDIOUS PITOT', 'Instructor Note: Pitot ram+drain blocked (No cockpit Red X!).']);
+      if (hasE(14)) out.push(['INSIDIOUS STATIC', 'Instructor Note: Static port blocked (No cockpit Red X!).']);
+      return out;
+    }
+
+    function renderState(st) {
+      latestState = st;
+
+      // Connection Pill
+      const pill = document.getElementById('connPill');
+      const cText = document.getElementById('connText');
+      if (st.simConnected && st.modAlive >= 725) {
+        pill.className = 'conn-pill conn-ok';
+        cText.textContent = 'MSFS LIVE · BUILD ' + st.modAlive;
+      } else if (st.simConnected) {
+        pill.className = 'conn-pill conn-warn';
+        cText.textContent = 'MSFS CONNECTED (G1000 MOD NOT DETECTED)';
+      } else {
+        pill.className = 'conn-pill conn-warn';
+        cText.textContent = 'WAITING FOR MSFS...';
+      }
+
+      // LAN / Tablet URL chip
+      const lanChip = document.getElementById('lanChip');
+      if (st.lanUrl) {
+        lanChip.classList.add('visible');
+        if (Date.now() > lanCopyFeedbackUntil) {
+          document.getElementById('lanChipText').textContent = 'Tablet / LAN: ' + st.lanUrl;
+        }
+      } else {
+        lanChip.classList.remove('visible');
+      }
+
+      // DISPLAY BACKUP header toggle
+      const bkpBtn = document.getElementById('btnHeaderDisplayBackup');
+      const bkpOn = Boolean(st.displayBackupActive || ((st.extraMask || 0) & (1 << 8)));
+      bkpBtn.className = 'btn btn-xs btn-disp-backup' + (bkpOn ? ' active' : '');
+      bkpBtn.textContent = bkpOn ? 'DISPLAY BACKUP: ACTIVE' : 'DISPLAY BACKUP: OFF';
+
+      // Compact Telemetry Strip
+      if (st.simConnected) {
+        const hdgVal = Math.round(st.hdgDeg || 0) || 360;
+        const altVal = Math.round(st.altFt || 0);
+        const iasVal = Math.round(st.iasKts || 0);
+        const vsVal = Math.round(st.vsFpm || 0);
+        const cdiStr = st.cdiSource === 1 ? 'NAV1' : (st.cdiSource === 2 ? 'NAV2' : 'GPS');
+        document.getElementById('tAcft').textContent = (st.aircraft || '---').slice(0, 14);
+        document.getElementById('tHdg').textContent = String(hdgVal).padStart(3, '0') + '\u00B0';
+        document.getElementById('tAlt').textContent = altVal + ' FT';
+        document.getElementById('tIas').textContent = iasVal + ' KT';
+        document.getElementById('tVs').textContent = (vsVal >= 0 ? '+' : '') + vsVal + ' FPM';
+        document.getElementById('tCdiAp').textContent = cdiStr + ' / ' + (st.apMaster ? 'AP ON' : 'MAN');
+      } else {
+        document.getElementById('tAcft').textContent = '---';
+        document.getElementById('tHdg').textContent = '---\u00B0';
+        document.getElementById('tAlt').textContent = '---- FT';
+        document.getElementById('tIas').textContent = '--- KT';
+        document.getElementById('tVs').textContent = '--- FPM';
+        document.getElementById('tCdiAp').textContent = '---';
+      }
+
+      // LRU Health Pill
+      const effMask = st.effectiveLruMask || st.lruMask || 0;
+      let okCnt = 21;
+      for (let i = 0; i < 21; i++) if ((effMask & (1 << i)) !== 0) okCnt--;
+      const extraNonBackup = (st.extraMask || 0) & ~(1 << 8);
+      const anyFault = okCnt < 21 || extraNonBackup !== 0;
+      const lruPill = document.getElementById('lruPill');
+      lruPill.textContent = anyFault ? (okCnt + '/21 LRU · FAULT') : '21/21 LRU OK';
+      lruPill.className = 'lru-pill' + (anyFault ? ' has-fail' : '');
+
+      // Highlight matching Quick Scenario button
+      const curLru = st.lruMask || 0;
+      for (let i = 0; i < PRESETS.length; i++) {
+        const pBtn = document.getElementById('preset-' + i);
+        if (!pBtn) continue;
+        const active = curLru === PRESETS[i].lru && extraNonBackup === PRESETS[i].extra;
+        pBtn.classList.toggle('is-active', active);
+      }
+
+      // GPS Mode Pill
+      const gpsPill = document.getElementById('gpsModePill');
+      if (st.gpsDrActive) {
+        gpsPill.textContent = 'DEAD RECKONING (DR) + GPS LOI';
+        gpsPill.style.color = 'var(--amber)';
+      } else if (st.gpsLoiActive || ((effMask & (1 << 11)) && (effMask & (1 << 12))) || ((st.extraMask || 0) & 2)) {
+        gpsPill.textContent = 'GPS LOI / NO INTEGRITY';
+        gpsPill.style.color = 'var(--red)';
+      } else if ((st.extraMask || 0) & 1) {
+        gpsPill.textContent = '3D NAV (WAAS DISABLED)';
+        gpsPill.style.color = 'var(--amber)';
+      } else if (effMask & (1 << 11)) {
+        gpsPill.textContent = 'ACTIVE GPS2 (3D DIFF NAV)';
+        gpsPill.style.color = 'var(--cyan)';
+      } else {
+        gpsPill.textContent = 'ACTIVE GPS1 (3D DIFF NAV)';
+        gpsPill.style.color = 'var(--green)';
+      }
+
+      // Specific System Failure Cards
+      const gia1 = (curLru & (1 << 7)) !== 0, gia2 = (curLru & (1 << 8)) !== 0;
+      const gdu1 = (curLru & (1 << 4)) !== 0, gdu2 = (curLru & (1 << 5)) !== 0;
+
+      for (const c of COMPONENTS) {
+        const direct = c.mask === 'lru'
+          ? ((curLru & (1 << c.bit)) !== 0)
+          : (((st.extraMask || 0) & (1 << c.bit)) !== 0);
+        let cascaded = false;
+        if (!direct) {
+          if (c.mask === 'lru' && ((effMask & (1 << c.bit)) !== 0)) cascaded = true;
+          if (c.id === 'NAV1' && (gia1 || gdu1)) cascaded = true;
+          if (c.id === 'NAV2' && (gia2 || gdu2)) cascaded = true;
+        }
+        const card = document.getElementById('card-' + c.id);
+        const badge = document.getElementById('badge-' + c.id);
+        const btn = document.getElementById('btn-' + c.id);
+        if (!card || !badge || !btn) continue;
+
+        card.classList.toggle('is-failed', direct);
+        card.classList.toggle('is-cascaded', !direct && cascaded);
+        if (direct) {
+          badge.className = 'badge b-fail';
+          badge.textContent = 'FAILED';
+          btn.className = 'btn btn-active-fail';
+          btn.textContent = 'RESTORE COMPONENT';
+        } else if (cascaded) {
+          badge.className = 'badge b-casc';
+          badge.textContent = 'CASCADED FAIL';
+          btn.className = 'btn btn-fail-now';
+          btn.textContent = 'FAIL DIRECTLY';
+        } else {
+          badge.className = 'badge b-ok';
+          badge.textContent = 'OPERATIONAL';
+          btn.className = 'btn btn-fail-now';
+          btn.textContent = 'FAIL COMPONENT';
+        }
+      }
+
+      if (activeOnlyFilter) {
+        applyFilters();
+      }
+
+      // Active Alerts Panel
+      const alerts = computeClientAlerts(curLru, st.extraMask || 0);
+      const alEl = document.getElementById('alertList');
+      if (alerts.length === 0) {
+        alEl.innerHTML = '<div class="alert-empty">&#10004; ALL AVIONICS NORMAL &mdash; NO ACTIVE ALERTS</div>';
+      } else {
+        alEl.innerHTML = alerts.map(a => `<div class="alert-row"><b>${a[0]}</b> &ndash; ${a[1]}</div>`).join('');
+      }
+    }
+
+    async function pollLoop() {
+      try {
+        const res = await fetch('/api/state', { cache: 'no-store' });
+        if (res.ok) {
+          const st = await res.json();
+          renderState(st);
+        }
+      } catch (e) {
+        const pill = document.getElementById('connPill');
+        pill.className = 'conn-pill';
+        document.getElementById('connText').textContent = 'SERVER OFFLINE';
+      }
+      setTimeout(pollLoop, 350);
+    }
+
+    initUi();
+    pollLoop();
+  </script>
+</body>
+</html>

@@ -176,7 +176,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.8.zip` from GitHub Releases and extract it.
+2. Download the latest `1-G1000NXi-Avionics-Enhancements-v*.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -190,7 +190,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.8\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v...\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).
@@ -200,6 +200,15 @@ Choose the path matching your simulator and edition:
 ### Uninstalling
 1. Close MSFS.
 2. Delete the `Community\wtg1000-nxi-enhancements` folder.
+
+---
+
+## Companion Avionics Failure Instructor Station (`instructor-station/`)
+A lightweight, failures-only browser console is included in [`instructor-station/`](instructor-station/README.md) for triggering all 36 Garmin `190-02177-00` G1000 NXi failures in MSFS 2020 & MSFS 2024:
+- **Quick Scenarios:** 12 one-click IFR checkride failure presets (AHRS, ADC, insidious Pitot/Static blockages, Magnetometer, Dual GPS, WAAS/RAIM, GIA1 cascade, PFD/MFD dark, AP servo).
+- **Specific System Failures:** Individual toggle controls for all 36 components with real-time cascade highlighting, live cockpit alert preview, bidirectional red **`DISPLAY BACKUP`** sync, and quick search/active-fault filter.
+- **iPad / Tablet LAN Access:** Accessible locally at `http://localhost:8780/` and from any tablet/phone on your Wi-Fi network via the LAN URL displayed in the header.
+- **Build locally:** `powershell -ExecutionPolicy Bypass -File .\scripts\build-instructor-station.ps1` (compiles a single self-contained ~69 KB `.exe` with zero NuGet dependencies and runs built-in C# self-tests).
 
 ---
 
