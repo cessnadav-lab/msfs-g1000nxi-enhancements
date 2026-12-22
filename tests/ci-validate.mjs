@@ -1026,6 +1026,52 @@ test('instructor_station_bitmask_parity_and_failures_only_scope', () => {
   assert.ok(stationCs.includes('DetectLanUrl') && stationHtml.includes('lanUrl'), 'LAN / tablet access must be preserved');
 });
 
+test('c172_eis_garmin_172s', () => {
+  const c = sandbox.__WTG1000_C172_HELPER__;
+  assert.ok(c, '__WTG1000_C172_HELPER__ must be exposed');
+  assert.equal(c.wteFormatEngineHours('1'), '0001.0');
+  assert.equal(c.wteFormatEngineHours('1234.56'), '1234.6');
+  assert.equal(c.wteFormatEngineHours('12345.0'), '12345.0');
+  assert.equal(c.wteFormatSignedAmps('110'), '+110');
+  assert.equal(c.wteFormatSignedAmps('0'), '0');
+  assert.equal(c.wteFormatSignedAmps('-4'), '-4');
+  const txt = (s) => ({ content: { getValueAsString: () => s } });
+  const L = { tag: 'L' }, R = { tag: 'R' };
+  const fuel = () => ({ gaugeType: 'DoubleHorizontal', configuration: { id: 'Piston_FuelGauge', title: 'FUEL QTY', unit: 'GAL', cursorText1: 'R', cursorText2: 'L', value1: R, value2: L, style: {} } });
+  const gc = {
+    enginePage: [
+      { gaugeType: 'Horizontal', configuration: { id: 'Piston_FFlowGauge', title: 'FFLOW', unit: 'GPH', style: {} } },
+      fuel(),
+      { gaugeType: 'Text', configuration: { left: txt('ENG HRS'), right: txt('1.0') } },
+      { gaugeType: 'Text', configuration: { left: txt('110'), center: txt('Amps'), right: txt('0') } }
+    ],
+    leanPage: [Object.assign(fuel(), { configuration: Object.assign(fuel().configuration, { title: 'Fuel QTY' }) })],
+    systemPage: [
+      { gaugeType: 'Text', configuration: { left: txt('OIL PSI'), right: txt('65.6') } },
+      { gaugeType: 'Text', configuration: { left: txt('OIL \u00B0F'), right: txt('95') } },
+      { gaugeType: 'Text', configuration: { left: txt('-------'), center: txt('Fuel Calc'), right: txt('-------') } }
+    ]
+  };
+  const r = c.wteApplyC172FixesToConfig(gc);
+  assert.equal(r.changed, 7);
+  assert.equal(r.decorated.length, 1, 'FFLOW gets the end-label decoration');
+  assert.equal(typeof gc.enginePage[0].__wteDecorate, 'function');
+  const ef = gc.enginePage[1].configuration;
+  assert.equal(ef.title, 'Fuel QTY');
+  assert.equal([ef.cursorText1, ef.cursorText2].join(), 'L,R', 'L on top');
+  assert.equal(ef.value1, L);
+  assert.equal(gc.leanPage[0].configuration.cursorText1, 'L');
+  assert.equal(gc.enginePage[2].configuration.right.content.getValueAsString(), '0001.0');
+  assert.equal(gc.enginePage[3].configuration.left.content.getValueAsString(), '+110');
+  assert.equal(gc.enginePage[3].configuration.right.content.getValueAsString(), '0');
+  assert.equal(gc.systemPage[0].configuration.left.content.getValueAsString(), 'Oil PSI');
+  assert.equal(gc.systemPage[1].configuration.left.content.getValueAsString(), 'Oil \u00B0F');
+  assert.equal(gc.systemPage[2].configuration.center.content.getValueAsString(), 'Fuel Calc', 'other rows untouched');
+  const r2 = c.wteApplyC172FixesToConfig(gc);
+  assert.equal(r2.changed, 0, 'idempotent');
+  assert.equal(gc.enginePage[1].configuration.cursorText1, 'L');
+});
+
 if (process.exitCode) {
   console.error('CI VALIDATION FAILED');
   process.exit(process.exitCode);

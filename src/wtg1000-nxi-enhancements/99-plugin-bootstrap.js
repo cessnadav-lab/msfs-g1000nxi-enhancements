@@ -64,6 +64,7 @@
                 applyBonanzaG36EisFixes();
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
+                applyC172EisFixes();
                 if (binder && binder.fms) {
                     installFmsMissedApproachFix(binder.fms);
                 }
