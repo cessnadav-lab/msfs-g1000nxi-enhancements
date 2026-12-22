@@ -176,7 +176,7 @@ Choose the path matching your simulator and edition:
 
 ### Step 2 — Extract & Copy the Package Folder
 1. **Close Microsoft Flight Simulator** if it is currently running.
-2. Download `1-G1000NXi-Avionics-Enhancements-v2.2.8.zip` from GitHub Releases and extract it.
+2. Download the latest `1-G1000NXi-Avionics-Enhancements-v*.zip` from GitHub Releases and extract it.
 3. Copy the **`wtg1000-nxi-enhancements`** folder directly into your `Community` folder.
 
 > [!IMPORTANT]
@@ -190,7 +190,7 @@ Choose the path matching your simulator and edition:
 >         ├── Plugins\wtg1000-nxi-enhancements.xml
 >         └── WTG1000NxiEnhancements\wtg1000-nxi-enhancements.js
 > ```
-> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v2.2.8\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
+> If you accidentally end up with `Community\1-G1000NXi-Avionics-Enhancements-v...\wtg1000-nxi-enhancements\`, MSFS will **not** load the package. Move the inner `wtg1000-nxi-enhancements` folder up one level.
 
 ### Step 3 — Verify Inside MSFS
 1. Launch MSFS 2020 or MSFS 2024 and load into any G1000 NXi aircraft (e.g., Cessna 172 Skyhawk G1000, COWS DA40/DA42, FSReborn FSR500).
@@ -200,6 +200,33 @@ Choose the path matching your simulator and edition:
 ### Uninstalling
 1. Close MSFS.
 2. Delete the `Community\wtg1000-nxi-enhancements` folder.
+
+---
+
+## Companion Avionics Failure Instructor Station (`instructor-station/`)
+A lightweight, failures-only browser console is included in [`instructor-station/`](instructor-station/README.md) for triggering all 36 Garmin `190-02177-00` G1000 NXi failures in MSFS 2020 & MSFS 2024:
+- **Quick Scenarios:** 12 one-click IFR checkride failure presets (AHRS, ADC, insidious Pitot/Static blockages, Magnetometer, Dual GPS, WAAS/RAIM, GIA1 cascade, PFD/MFD dark, AP servo).
+- **Specific System Failures:** Individual toggle controls for all 36 components with real-time cascade highlighting, live cockpit alert preview, bidirectional red **`DISPLAY BACKUP`** sync, and quick search/active-fault filter.
+- **iPad / Tablet LAN Access:** Accessible locally at `http://localhost:8780/` and from any tablet/phone on your Wi-Fi network via the LAN URL displayed in the header.
+
+### How to Run the Instructor Station
+1. **Install the G1000 mod first:** Make sure `wtg1000-nxi-enhancements` is installed in your MSFS 2020 or MSFS 2024 `Community` folder.
+2. **Get the `.exe`:**
+   - **Pre-built (easiest):** Download `2-G1000NXi-Failure-Instructor-Station-v1.0.0.zip` from [GitHub Releases](https://github.com/slavadon/msfs-g1000nxi-enhancements/releases) and extract `G1000NXi-Failure-Instructor-Station.exe`.
+   - **Or build from source (Windows 10/11, no SDK/NuGet required):**
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\scripts\build-instructor-station.ps1
+     ```
+     This compiles `dist\G1000NXi-Failure-Instructor-Station.exe` (~69 KB) and runs the built-in self-tests.
+3. **Launch:** Double-click `G1000NXi-Failure-Instructor-Station.exe` (or run `.\dist\G1000NXi-Failure-Instructor-Station.exe` from PowerShell).
+   - It automatically connects to MSFS 2020 / MSFS 2024 via SimConnect (you can start it before or after launching MSFS) and opens **`http://localhost:8780/`** in your default browser.
+   - Leave the console window open while flying; press `Ctrl+C` or close the window to stop it.
+4. **Connect from an iPad / Tablet / Second Device over LAN:**
+   - Copy the **`Tablet / LAN: http://<your-PC-IP>:8780/`** URL shown in the console window or top bar and open it in Safari/Chrome on any device on the same Wi-Fi/network.
+   - If Windows Firewall prompts when launching, allow access for your active network profile so LAN devices can reach port `8780`.
+5. **Optional flags:** `--port 8780` (custom port), `--headless` / `--no-browser` (don't auto-open local browser), `--self-test` (run built-in C# tests and exit).
+
+Full details and troubleshooting: [`instructor-station/README.md`](instructor-station/README.md).
 
 ---
 

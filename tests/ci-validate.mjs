@@ -1124,6 +1124,56 @@ test('out_of_range_loc_no_centered_needle_no_stale_ident_or_gs', () => {
   }
 });
 
+test('instructor_station_bitmask_parity_and_failures_only_scope', () => {
+  const failEngineSrc = fs.readFileSync(path.join(repoRoot, 'src/wtg1000-nxi-enhancements/07-avionics-failure-engine.js'), 'utf8');
+  const stationHtml = fs.readFileSync(path.join(repoRoot, 'instructor-station/webui/index.html'), 'utf8');
+  const stationCs = fs.readFileSync(path.join(repoRoot, 'instructor-station/FailureStationProgram.cs'), 'utf8');
+
+  // Parse FAIL_LRU_BIT and FAIL_EXTRA_BIT from 07-avionics-failure-engine.js
+  const parseBitMap = (blockName) => {
+    const rx = new RegExp(`const\\s+${blockName}\\s*=\\s*\\{([\\s\\S]*?)\\};`);
+    const m = rx.exec(failEngineSrc);
+    assert.ok(m, `Could not locate ${blockName} in 07-avionics-failure-engine.js`);
+    const out = new Map();
+    for (const entry of m[1].matchAll(/([A-Z0-9_]+)\s*:\s*1\s*<<\s*(\d+)/g)) {
+      out.set(entry[1], Number(entry[2]));
+    }
+    return out;
+  };
+  const lruBits = parseBitMap('FAIL_LRU_BIT');
+  const extraBits = parseBitMap('FAIL_EXTRA_BIT');
+  assert.equal(lruBits.size, 21, 'Expected 21 FAIL_LRU_BIT entries');
+  assert.equal(extraBits.size, 15, 'Expected 15 FAIL_EXTRA_BIT entries');
+
+  // Parse COMPONENTS from instructor-station/webui/index.html
+  const uiComps = new Map();
+  for (const m of stationHtml.matchAll(/\{\s*id:\s*'([A-Z0-9_]+)',\s*mask:\s*'(lru|extra)',\s*bit:\s*(\d+)/g)) {
+    assert.ok(!uiComps.has(m[1]), `Duplicate component ID in instructor-station UI: ${m[1]}`);
+    uiComps.set(m[1], { mask: m[2], bit: Number(m[3]) });
+  }
+  assert.equal(uiComps.size, lruBits.size + extraBits.size, `Instructor station must define all ${lruBits.size + extraBits.size} components`);
+
+  // Verify 1:1 parity for every LRU and EXTRA bit
+  for (const [id, bit] of lruBits.entries()) {
+    const c = uiComps.get(id);
+    assert.ok(c, `Missing LRU component ${id} in instructor-station UI`);
+    assert.equal(c.mask, 'lru', `${id} must have mask='lru'`);
+    assert.equal(c.bit, bit, `${id} bit mismatch: UI=${c.bit} vs mod=${bit}`);
+  }
+  for (const [id, bit] of extraBits.entries()) {
+    const c = uiComps.get(id);
+    assert.ok(c, `Missing EXTRA component ${id} in instructor-station UI`);
+    assert.equal(c.mask, 'extra', `${id} must have mask='extra'`);
+    assert.equal(c.bit, bit, `${id} bit mismatch: UI=${c.bit} vs mod=${bit}`);
+  }
+
+  // Verify simplified failures-only scope (no armed triggers, no IFR ATC/route clutter, LAN/tablet access preserved)
+  assert.ok(stationHtml.includes('Quick Scenarios') && stationHtml.includes('Specific System Failures'), 'UI must include Quick Scenarios and Specific System Failures');
+  assert.ok(!stationHtml.includes('openArmModal') && !stationCs.includes('ArmedTrigger'), 'Armed triggers must be removed');
+  assert.ok(!stationHtml.includes('wsPaneIfr') && !stationCs.includes('IfrTrainerController'), 'IFR ATC/Route/Holding code must stay out of failures-only station');
+  assert.ok(stationCs.includes('DetectLanUrl') && stationHtml.includes('lanUrl'), 'LAN / tablet access must be preserved');
+});
+
 if (process.exitCode) {
   console.error('CI VALIDATION FAILED');
   process.exit(process.exitCode);
