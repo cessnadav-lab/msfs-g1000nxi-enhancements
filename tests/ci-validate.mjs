@@ -381,6 +381,34 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
   assert.deepEqual(fuelEvents.map(e => e.d.amount), [136, 194]);
 });
 
+test('cas_g36_g58_check_gear_removed_fuel_imbal_added', () => {
+  const c = sandbox.__WTG1000_CAS_HELPER__;
+  assert.ok(c, '__WTG1000_CAS_HELPER__ must be exposed');
+  // Hysteresis
+  assert.equal(c.wteFuelImbalStep(false, 9, 10), false);
+  assert.equal(c.wteFuelImbalStep(false, -11, 10), true, 'either side');
+  assert.equal(c.wteFuelImbalStep(true, 9, 10), true, 'stays on inside the hysteresis band');
+  assert.equal(c.wteFuelImbalStep(true, 7.5, 10), false, 'clears below threshold - 2');
+  // List edit
+  class Ann { constructor(type, text, condition, suffix, uuid) { this.type = type; this.text = text; this.condition = condition; this.suffix = suffix; this.uuid = uuid; } }
+  const list = [new Ann(1, 'CHECK GEAR', {}), new Ann(1, 'BUS1 VOLT LO', {}), new Ann(0, 'GEAR UP', {})];
+  const r = c.wteApplyCasFixesToList(list, 'g36', Ann, 2);
+  assert.equal([r.removed, r.added].join(), '1,1');
+  assert.equal(list.map(a => a.text).join(','), 'BUS1 VOLT LO,GEAR UP,FUEL IMBAL', 'only CHECK GEAR removed; FUEL IMBAL appended');
+  const imbal = list[2];
+  assert.equal(imbal.type, 2, 'advisory');
+  simvars['FUEL LEFT QUANTITY'] = 30; simvars['FUEL RIGHT QUANTITY'] = 18;
+  assert.equal(imbal.condition.getValueAsNumber(), 1, 'G36: 12 gal apart > 10');
+  simvars['FUEL RIGHT QUANTITY'] = 21;
+  assert.equal(imbal.condition.getValueAsNumber(), 1, '9 gal: still on (hysteresis)');
+  simvars['FUEL RIGHT QUANTITY'] = 23;
+  assert.equal(imbal.condition.getValueAsNumber(), 0, '7 gal: off');
+  const r2 = c.wteApplyCasFixesToList(list, 'g36', Ann, 2);
+  assert.equal([r2.removed, r2.added].join(), '0,0', 'idempotent; an existing FUEL IMBAL is kept');
+  assert.equal(JSON.stringify(c.wteApplyCasFixesToList([new Ann(1, 'CHECK GEAR', {})], null, Ann, 2)), '{"removed":0,"added":0}', 'other aircraft untouched');
+  simvars['FUEL LEFT QUANTITY'] = 0; simvars['FUEL RIGHT QUANTITY'] = 0;
+});
+
 test('taws_dont_sink_departure_only', () => {
   const t = sandbox.__WTG1000_TAWS_HELPER__;
   assert.ok(t, '__WTG1000_TAWS_HELPER__ must be exposed');
