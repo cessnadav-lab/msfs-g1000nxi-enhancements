@@ -17133,7 +17133,7 @@
     // <Electric> rules never apply (electricalLogic undefined) and both fall back to
     // CIRCUIT AVIONICS ON.
     // Fix, only where panel.xml gave the instrument no rule: power the PFD from the circuit named
-    // "PFD", the MFD from "MFD" AND "Avionics" (circuit names exist in the stock G36 and G58;
+    // "PFD", the MFD from CIRCUIT AVIONICS ON (the avionics master; circuit names exist in the stock G36 and G58;
     // read by name, so no encrypted circuit indices are needed). If an aircraft doesn't use those
     // names, fall back to the stock behaviour. A rule from panel.xml always wins.
     const WTE_DISPLAY_POWER_TAG = '__wteDisplayPower';
@@ -17157,7 +17157,9 @@
                 // Avionics master on but neither named circuit reads on: these names aren't used here.
                 if (fallback && !avionics && !pfd) return 1;
                 if (role === 'pfd') return pfd ? 1 : 0;
-                return (wteCircuitOnByName('MFD') && avionics) ? 1 : 0;
+                // MFD: the avionics master. The stock fallback (CIRCUIT AVIONICS ON) already follows it;
+                // the circuit named "Avionics" does not in the Baron (live with the battery alone).
+                return fallback ? 1 : 0;
             },
             getValueAsNumber: function () { return logic.getValue(); },
             getValueAsString: function () { return String(logic.getValue()); }

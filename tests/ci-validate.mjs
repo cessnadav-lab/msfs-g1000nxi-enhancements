@@ -436,6 +436,8 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
     set(1, 1, 0, 0);                                   // batteries on, avionics master off
     assert.equal(pfdEl.electricalLogic.getValue(), 1, 'PFD on with the battery');
     assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD off without the avionics master');
+    set(1, 1, 1, 0);                                   // Baron: "Avionics" circuit live with the battery alone
+    assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD follows the avionics master, not the Avionics circuit');
     set(1, 1, 1, 1);                                   // avionics master on
     assert.equal(mfdEl.electricalLogic.getValue(), 1, 'MFD on with the avionics master');
     set(0, 1, 1, 1);                                   // PFD circuit lost (breaker/bus)
