@@ -17237,7 +17237,7 @@
     // <Electric> rules never apply (electricalLogic undefined) and both fall back to
     // CIRCUIT AVIONICS ON.
     // Fix, only where panel.xml gave the instrument no rule: power the PFD from the circuit named
-    // "PFD", the MFD from "MFD" AND "Avionics" (circuit names exist in the stock G36 and G58;
+    // "PFD", the MFD from CIRCUIT AVIONICS ON (the avionics master; circuit names exist in the stock G36 and G58;
     // read by name, so no encrypted circuit indices are needed). If an aircraft doesn't use those
     // names, fall back to the stock behaviour. A rule from panel.xml always wins.
     const WTE_DISPLAY_POWER_TAG = '__wteDisplayPower';
@@ -17261,7 +17261,9 @@
                 // Avionics master on but neither named circuit reads on: these names aren't used here.
                 if (fallback && !avionics && !pfd) return 1;
                 if (role === 'pfd') return pfd ? 1 : 0;
-                return (wteCircuitOnByName('MFD') && avionics) ? 1 : 0;
+                // MFD: the avionics master. The stock fallback (CIRCUIT AVIONICS ON) already follows it;
+                // the circuit named "Avionics" does not in the Baron (live with the battery alone).
+                return fallback ? 1 : 0;
             },
             getValueAsNumber: function () { return logic.getValue(); },
             getValueAsString: function () { return String(logic.getValue()); }
@@ -17481,12 +17483,135 @@
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Gear warning horn (panel.xml voice alert "aural_landing_gear")
+    // -------------------------------------------------------------------------
+    // Asobo's condition: gear handle up AND (flaps index > 1 OR throttle exactly 0 %). With a hardware
+    // throttle 0 % is rarely reached and index 2 is full flaps, so the horn practically never sounds.
+    // Rule here: in flight, gear not down and locked, and (any throttle below 20 % - stand-in for the
+    // horn's throttle switch - OR flaps beyond approach). Replaces that alert's condition, or adds the
+    // alert if the panel has none (silent if the aircraft has no aural_landing_gear sound).
+    const WTE_GEAR_HORN_SOUND = 'aural_landing_gear';
+    const WTE_GEAR_HORN_THROTTLE_PCT = 20;
+
+    function wteGearHornActive(s) {
+        if (s.onGround) return false;
+        const notDown = !s.handleDown || s.gear.some(function (p) { return p < 99.5; });
+        if (!notDown) return false;
+        const lowPower = s.throttles.some(function (t) { return t < WTE_GEAR_HORN_THROTTLE_PCT; });
+        return lowPower || s.flapsIndex > 1;
+    }
+
+    function wteGearHornLogic() {
+        const logic = {
+            getValue: function () {
+                try {
+                    const n = Math.max(1, Math.min(2, Math.round(Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number')) || 1)));
+                    const throttles = [];
+                    for (let i = 1; i <= n; i++) throttles.push(Number(SimVar.GetSimVarValue('GENERAL ENG THROTTLE LEVER POSITION:' + i, 'percent')) || 0);
+                    return wteGearHornActive({
+                        onGround: !!SimVar.GetSimVarValue('SIM ON GROUND', 'bool'),
+                        handleDown: !!SimVar.GetSimVarValue('GEAR HANDLE POSITION', 'bool'),
+                        gear: ['CENTER', 'LEFT', 'RIGHT'].map(function (g) { return Number(SimVar.GetSimVarValue('GEAR ' + g + ' POSITION', 'percent')) || 0; }),
+                        throttles: throttles,
+                        flapsIndex: Number(SimVar.GetSimVarValue('FLAPS HANDLE INDEX', 'number')) || 0
+                    }) ? 1 : 0;
+                } catch (e) { return 0; }
+            },
+            getValueAsNumber: function () { return logic.getValue(); },
+            getValueAsString: function () { return String(logic.getValue()); }
+        };
+        return logic;
+    }
+
+    /** Edits one parsed voice-alert list in place. Returns 'replaced', 'added' or ''. */
+    function wteApplyGearHornToList(list, key, warnCtor, soundOnlyType) {
+        if (!Array.isArray(list) || !key) return '';
+        const w = list.find(function (x) { return x && x.soundId === WTE_GEAR_HORN_SOUND; });
+        if (w) {
+            if (w.__wteGearHorn) return '';
+            try { Object.defineProperty(w, 'condition', { value: wteGearHornLogic(), writable: true, configurable: true }); }
+            catch (e) { w.condition = wteGearHornLogic(); }
+            w.__wteGearHorn = true;
+            return 'replaced';
+        }
+        if (typeof warnCtor !== 'function') return '';
+        const nw = new warnCtor(soundOnlyType, wteGearHornLogic(), undefined, undefined, WTE_GEAR_HORN_SOUND, false);
+        nw.__wteGearHorn = true;
+        list.push(nw);
+        return 'added';
+    }
+
+    function applyG36G58GearHorn() {
+        try {
+            const key = wteCasAirframeKey();
+            if (!key || typeof document === 'undefined' || typeof document.querySelector !== 'function') return false;
+            const soundOnly = sdk && sdk.WarningType ? sdk.WarningType.SoundOnly : 3;
+            let done = false;
+            ['wtg1000-pfd', 'wtg1000-mfd'].forEach(function (sel) {
+                const inst = document.querySelector(sel);
+                const ao = inst && inst.airframeOptions;
+                if (!ao) return;
+                if (wteApplyGearHornToList(ao.warningConfig, key, sdk && sdk.Warning, soundOnly)) done = true;
+            });
+            return done;
+        } catch (e) {
+            return false;
+        }
+    }
+
     try {
         window.__WTG1000_CAS_HELPER__ = {
             wteFuelImbalStep: wteFuelImbalStep,
             wteApplyCasFixesToList: wteApplyCasFixesToList,
-            gallons: WTE_FUEL_IMBAL_GAL
+            gallons: WTE_FUEL_IMBAL_GAL,
+            wteGearHornActive: wteGearHornActive,
+            wteApplyGearHornToList: wteApplyGearHornToList
         };
+    } catch (e) {}
+
+    // =========================================================================
+    // 15. One-shot voice alerts actually sound (all aircraft)
+    // =========================================================================
+    // panel.xml voice alerts marked <Once>True</Once> (e.g. the G36/G58 "TAWS system test OK") never
+    // play: WT's WarningManager.handleWarning starts the sound, then, in the same call, runs its
+    // "turn the one-shot off" path (handleWarning(index, 0)), which calls the sound callback with
+    // active = false and stops the sound immediately. Fix: drop that stop for one-shot alerts, so the
+    // sound plays to its end (a one-shot sound event ends by itself). Everything else is unchanged.
+    // WarningManager binds handleWarning per alert when it is constructed, so this must be installed
+    // before the PFD renders its warning display: done at script load and again in onInstalled.
+    let voiceOncePatched = false;
+
+    function installOneShotVoiceAlertFix(explicitClass) {
+        try {
+            const cls = explicitClass || (sdk && sdk.WarningManager);
+            if (!cls || !cls.prototype || typeof cls.prototype.handleWarning !== 'function') return false;
+            const proto = cls.prototype;
+            if (proto.__wteOncePatched) { voiceOncePatched = true; return true; }
+            const orig = proto.handleWarning;
+            proto.handleWarning = function () {
+                if (!this.__wteOnceCb && typeof this.soundCb === 'function') {
+                    const cb = this.soundCb;
+                    this.soundCb = function (warning, active) {
+                        if (!active && warning && warning.once) return;     // let a one-shot finish
+                        return cb.apply(this, arguments);
+                    };
+                    this.__wteOnceCb = true;
+                }
+                return orig.apply(this, arguments);
+            };
+            proto.__wteOncePatched = true;
+            voiceOncePatched = true;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    installOneShotVoiceAlertFix();
+
+    try {
+        window.__WTG1000_VOICE_ONCE__ = { install: installOneShotVoiceAlertFix, isPatched: function () { return voiceOncePatched; } };
     } catch (e) {}
 
     let hasInstalledPluginInstance = false;
@@ -17555,6 +17680,8 @@
                 applyBonanzaG36EisFixes();
                 installTawsDontSinkTakeoffOnly();
                 applyG36G58CasFixes();
+                applyG36G58GearHorn();
+                installOneShotVoiceAlertFix();
                 try { installG36G58DisplayPower(); } catch (e) {}
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();

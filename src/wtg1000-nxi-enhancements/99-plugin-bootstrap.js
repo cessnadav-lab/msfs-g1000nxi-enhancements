@@ -64,6 +64,8 @@
                 applyBonanzaG36EisFixes();
                 installTawsDontSinkTakeoffOnly();
                 applyG36G58CasFixes();
+                applyG36G58GearHorn();
+                installOneShotVoiceAlertFix();
                 try { installG36G58DisplayPower(); } catch (e) {}
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();

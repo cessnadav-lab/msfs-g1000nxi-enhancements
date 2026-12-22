@@ -409,6 +409,41 @@ test('cas_g36_g58_check_gear_removed_fuel_imbal_added', () => {
   simvars['FUEL LEFT QUANTITY'] = 0; simvars['FUEL RIGHT QUANTITY'] = 0;
 });
 
+test('gear_horn_rule_and_one_shot_voice_alerts', () => {
+  const c = sandbox.__WTG1000_CAS_HELPER__;
+  const H = (o) => c.wteGearHornActive(Object.assign({ onGround: false, handleDown: false, gear: [0, 0, 0], throttles: [50, 50], flapsIndex: 0 }, o));
+  assert.equal(H({}), false, 'gear up, cruise power, clean: quiet');
+  assert.equal(H({ throttles: [50, 15] }), true, 'one throttle below 20 %');
+  assert.equal(H({ flapsIndex: 2 }), true, 'flaps beyond approach');
+  assert.equal(H({ flapsIndex: 1 }), false, 'approach flaps alone: quiet');
+  assert.equal(H({ throttles: [10, 10], handleDown: true, gear: [100, 100, 100] }), false, 'down and locked: quiet');
+  assert.equal(H({ throttles: [10, 10], handleDown: true, gear: [100, 60, 100] }), true, 'handle down, gear in transit');
+  assert.equal(H({ onGround: true, throttles: [0, 0] }), false, 'on the ground: quiet');
+  // list edit: replace an existing horn's condition, or add one
+  class W { constructor(type, condition, s, l, soundId, once) { this.type = type; this.condition = condition; this.soundId = soundId; this.once = once; } }
+  const stockCond = { getValue: () => 0 };
+  const list = [new W(3, stockCond, undefined, undefined, 'aural_landing_gear', false)];
+  assert.equal(c.wteApplyGearHornToList(list, 'g58', W, 3), 'replaced');
+  assert.notEqual(list[0].condition, stockCond, 'condition replaced');
+  assert.equal(c.wteApplyGearHornToList(list, 'g58', W, 3), '', 'idempotent');
+  const empty = [];
+  assert.equal(c.wteApplyGearHornToList(empty, 'g36', W, 3), 'added');
+  assert.equal(empty[0].soundId, 'aural_landing_gear');
+  assert.equal(c.wteApplyGearHornToList([], null, W, 3), '', 'other aircraft untouched');
+  // one-shot voice alert: the immediate stop is dropped
+  const v = sandbox.__WTG1000_VOICE_ONCE__;
+  class WM {
+    constructor(warnings, soundCb) { this.warnings = warnings; this.soundCb = soundCb; }
+    handleWarning(i, active) { const w = this.warnings[i]; if (active) { this.soundCb(w, true); if (w.once) this.handleWarning(i, 0); } else { this.soundCb(w, false); } }
+  }
+  assert.equal(v.install(WM), true);
+  const calls = [];
+  const m = new WM([{ soundId: 'aural_taws_system_test_ok', once: true }, { soundId: 'aural_pull_up', once: false }], (w, a) => calls.push(w.soundId + ':' + a));
+  m.handleWarning(0, 1); m.handleWarning(1, 1); m.handleWarning(1, 0);
+  assert.equal(calls.join(), 'aural_taws_system_test_ok:true,aural_pull_up:true,aural_pull_up:false', 'one-shot not stopped; others unchanged');
+  assert.equal(v.install(WM), true, 'idempotent');
+});
+
 test('taws_dont_sink_departure_only', () => {
   const t = sandbox.__WTG1000_TAWS_HELPER__;
   assert.ok(t, '__WTG1000_TAWS_HELPER__ must be exposed');
@@ -541,7 +576,7 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(fuel.__wteFuelQty, true);
   assert.equal(typeof fuel.__wteDecorate, 'function');
 
-  // G36 / G58 display power: PFD from its own circuit, MFD from MFD + Avionics; panel.xml rule wins
+  // G36 / G58 display power: PFD from its own circuit, MFD from the avionics master; panel.xml rule wins
   {
     const dp = sandbox.__WTG1000_DISPLAY_POWER__;
     assert.ok(dp, '__WTG1000_DISPLAY_POWER__ must be exposed');
@@ -555,6 +590,8 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
     set(1, 1, 0, 0);                                   // batteries on, avionics master off
     assert.equal(pfdEl.electricalLogic.getValue(), 1, 'PFD on with the battery');
     assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD off without the avionics master');
+    set(1, 1, 1, 0);                                   // Baron: "Avionics" circuit live with the battery alone
+    assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD follows the avionics master, not the Avionics circuit');
     set(1, 1, 1, 1);                                   // avionics master on
     assert.equal(mfdEl.electricalLogic.getValue(), 1, 'MFD on with the avionics master');
     set(0, 1, 1, 1);                                   // PFD circuit lost (breaker/bus)
