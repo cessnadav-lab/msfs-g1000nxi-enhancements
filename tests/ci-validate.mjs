@@ -439,8 +439,11 @@ test('gear_horn_rule_and_one_shot_voice_alerts', () => {
   assert.equal(v.install(WM), true);
   const calls = [];
   const m = new WM([{ soundId: 'aural_taws_system_test_ok', once: true }, { soundId: 'aural_pull_up', once: false }], (w, a) => calls.push(w.soundId + ':' + a));
+  const pubs = [];
+  v.setBus({ getPublisher: () => ({ pub: (topic, id) => pubs.push(topic + ':' + id) }) });
   m.handleWarning(0, 1); m.handleWarning(1, 1); m.handleWarning(1, 0);
-  assert.equal(calls.join(), 'aural_taws_system_test_ok:true,aural_pull_up:true,aural_pull_up:false', 'one-shot not stopped; others unchanged');
+  assert.equal(pubs.join(), 'sound_server_play_sound:aural_taws_system_test_ok', 'one-shot played once (non-continuous)');
+  assert.equal(calls.join(), 'aural_pull_up:true,aural_pull_up:false', 'one-shot never started as a loop; others unchanged');
   assert.equal(v.install(WM), true, 'idempotent');
 });
 

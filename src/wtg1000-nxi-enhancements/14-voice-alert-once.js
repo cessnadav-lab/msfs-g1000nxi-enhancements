@@ -1,14 +1,38 @@
     // =========================================================================
-    // 15. One-shot voice alerts actually sound (all aircraft)
+    // 15. One-shot voice alerts play once (all aircraft)
     // =========================================================================
-    // panel.xml voice alerts marked <Once>True</Once> (e.g. the G36/G58 "TAWS system test OK") never
-    // play: WT's WarningManager.handleWarning starts the sound, then, in the same call, runs its
-    // "turn the one-shot off" path (handleWarning(index, 0)), which calls the sound callback with
-    // active = false and stops the sound immediately. Fix: drop that stop for one-shot alerts, so the
-    // sound plays to its end (a one-shot sound event ends by itself). Everything else is unchanged.
-    // WarningManager binds handleWarning per alert when it is constructed, so this must be installed
-    // before the PFD renders its warning display: done at script load and again in onInstalled.
+    // panel.xml voice alerts marked <Once>True</Once> (e.g. the G36/G58 "TAWS system test OK"):
+    // WT's WarningManager.handleWarning starts the sound, then in the same call runs its "turn the
+    // one-shot off" path, which stops it at once, so it is never heard. The G1000 starts alert sounds
+    // as CONTINUOUS sounds (SoundServerController.startSound, a loop until stopped), so simply dropping
+    // the stop makes it loop forever. Fix: for one-shot alerts, publish a non-continuous play request
+    // instead ('sound_server_play_sound', what SoundServerController.playSound sends; it ends by
+    // itself) and ignore both the start and the stop. Without the event bus, fall back to stopping the
+    // loop after WTE_ONCE_FALLBACK_MS. Other alerts are unchanged.
+    // WarningManager binds handleWarning per alert when it is constructed, so this is installed at
+    // script load and again in onInstalled (which also hands over the bus).
     let voiceOncePatched = false;
+    let voiceOncePublisher = null;
+    const WTE_ONCE_FALLBACK_MS = 3500;
+
+    function setOneShotVoiceAlertBus(bus) {
+        try {
+            if (bus && typeof bus.getPublisher === 'function') voiceOncePublisher = bus.getPublisher();
+        } catch (e) {}
+    }
+
+    function wteOneShotSoundCb(cb) {
+        return function (warning, active) {
+            if (!(warning && warning.once && warning.soundId)) return cb.apply(this, arguments);
+            if (!active) return;                                    // its own immediate stop: ignore
+            if (voiceOncePublisher) {
+                try { voiceOncePublisher.pub('sound_server_play_sound', warning.soundId, true, false); return; } catch (e) {}
+            }
+            const self = this;
+            cb.call(self, warning, true);                           // no bus: loop, then stop it
+            if (typeof setTimeout === 'function') setTimeout(function () { try { cb.call(self, warning, false); } catch (e) {} }, WTE_ONCE_FALLBACK_MS);
+        };
+    }
 
     function installOneShotVoiceAlertFix(explicitClass) {
         try {
@@ -19,11 +43,7 @@
             const orig = proto.handleWarning;
             proto.handleWarning = function () {
                 if (!this.__wteOnceCb && typeof this.soundCb === 'function') {
-                    const cb = this.soundCb;
-                    this.soundCb = function (warning, active) {
-                        if (!active && warning && warning.once) return;     // let a one-shot finish
-                        return cb.apply(this, arguments);
-                    };
+                    this.soundCb = wteOneShotSoundCb(this.soundCb);
                     this.__wteOnceCb = true;
                 }
                 return orig.apply(this, arguments);
@@ -39,5 +59,9 @@
     installOneShotVoiceAlertFix();
 
     try {
-        window.__WTG1000_VOICE_ONCE__ = { install: installOneShotVoiceAlertFix, isPatched: function () { return voiceOncePatched; } };
+        window.__WTG1000_VOICE_ONCE__ = {
+            install: installOneShotVoiceAlertFix,
+            setBus: setOneShotVoiceAlertBus,
+            isPatched: function () { return voiceOncePatched; }
+        };
     } catch (e) {}

@@ -65,6 +65,7 @@
                 installTawsDontSinkTakeoffOnly();
                 applyG36G58CasFixes();
                 applyG36G58GearHorn();
+                setOneShotVoiceAlertBus(this.binder && this.binder.bus);
                 installOneShotVoiceAlertFix();
                 try { installG36G58DisplayPower(); } catch (e) {}
                 applyCarenadoCT182TVSpeedDefaults();
