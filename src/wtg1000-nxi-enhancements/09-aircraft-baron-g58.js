@@ -96,7 +96,8 @@
             '  <Rows>13</Rows>',
             '  <Columns>6</Columns>',
             '  <Minimum>200</Minimum>',
-            '  <Maximum>500</Maximum>',
+            // WT draws the CHT redline at the top of the scale: Maximum = the IO-550 limit, 460 F.
+            '  <Maximum>460</Maximum>',
             '  <TempOrder>1,4,2,5,3,6</TempOrder>',
             '  <Value><Simvar name="ENG CYLINDER HEAD TEMPERATURE:1" unit="farenheit"/></Value>',
             '  <Value2><Simvar name="ENG CYLINDER HEAD TEMPERATURE:2" unit="farenheit"/></Value2>',

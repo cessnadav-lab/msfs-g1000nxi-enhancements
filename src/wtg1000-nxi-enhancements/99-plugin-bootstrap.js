@@ -67,6 +67,8 @@
                 applyG36G58GearHorn();
                 setOneShotVoiceAlertBus(this.binder && this.binder.bus);
                 installOneShotVoiceAlertFix();
+                installLeanAssistPeakFix();
+                applyBaronTwinCylinderLayout();
                 try { installG36G58DisplayPower(); } catch (e) {}
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();

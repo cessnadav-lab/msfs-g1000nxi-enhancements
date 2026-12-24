@@ -447,6 +447,28 @@ test('gear_horn_rule_and_one_shot_voice_alerts', () => {
   assert.equal(v.install(WM), true, 'idempotent');
 });
 
+test('lean_assist_peak_never_positive', () => {
+  const L = sandbox.__WTG1000_LEAN_PEAK__;
+  assert.ok(L, '__WTG1000_LEAN_PEAK__ must be exposed');
+  const run = (vals) => { let s = null; const out = []; for (const v of vals) { s = L.step(s, v); out.push(s.peak ? v - s.peak : 0); } return out; };
+  // Leaning from rich: EGT rises, a 3-degree wobble, keeps rising to 1325, then falls past peak.
+  const d = run([1200, 1240, 1237, 1270, 1300, 1325, 1324, 1322, 1318, 1305, 1290]);
+  assert.ok(d.every(x => x <= 0), 'delta never positive: ' + d.join(','));
+  assert.equal(d[d.length - 1], 1290 - 1325, 'delta from the true peak');
+  assert.equal(d[2], 0, 'a small wobble does not latch a peak');
+  // A false early peak (big dip) is corrected when EGT climbs past it.
+  const e = run([1100, 1040, 1150, 1225]);
+  assert.ok(e.every(x => x <= 0), 'false peak moves up: ' + e.join(','));
+  assert.equal(e[3], 0);
+  // Patch wraps updateValue and feeds WT the peak; WT's own latch never fires.
+  class FakeSet { constructor() { this.leanAssist = true; this.props = { style: { peakTemps: true }, peakDeltaSubject: { set: (v) => { this.delta = v; } } }; this.leaningPeak = 0; this.leaningPriorTemp = 0; }
+    updateValue(value) { if (this.leanAssist && this.props.style.peakTemps) { if (this.leaningPeak == 0) { if (this.leaningPriorTemp > value) this.leaningPeak = this.leaningPriorTemp; else this.leaningPriorTemp = value; } else this.props.peakDeltaSubject.set(value - this.leaningPeak); } } }
+  assert.equal(L.install(FakeSet), true);
+  const f = new FakeSet();
+  for (const v of [1100, 1040, 1150, 1225, 1230, 1210]) f.updateValue(v);
+  assert.equal(f.delta, -20, 'WT shows value - running peak');
+});
+
 test('taws_dont_sink_departure_only', () => {
   const t = sandbox.__WTG1000_TAWS_HELPER__;
   assert.ok(t, '__WTG1000_TAWS_HELPER__ must be exposed');
