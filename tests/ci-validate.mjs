@@ -367,6 +367,12 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
     simvars['ELECTRICAL GENERATOR AMPS:1'] = 45; simvars['ELECTRICAL GENERATOR AMPS:2'] = 62;
     assert.equal(al.value1.getValueAsNumber(), 45, 'L ALT Load = generator 1 amps (100 A rating)');
     assert.equal(al.value2.getValueAsNumber(), 62, 'R ALT Load = generator 2 amps');
+    assert.ok(al.value1.__wteSmoothed && al.value2.__wteSmoothed, 'ALT Load pointers are smoothed');
+    { const realNow = Date.now; let now = realNow(); Date.now = () => now;
+      try { al.value1.getValueAsNumber(); simvars['ELECTRICAL GENERATOR AMPS:1'] = 0; now += 400;
+            const v = al.value1.getValueAsNumber(); assert.ok(v > 15 && v < 18, 'one tau after a step: ~63 % of the way (' + v + ')');
+            now += 1500; assert.ok(al.value1.getValueAsNumber() < 1, 'settled within ~2 s'); }
+      finally { Date.now = realNow; simvars['ELECTRICAL GENERATOR AMPS:1'] = 45; } }
     delete simvars['ELECTRICAL GENERATOR AMPS:1']; delete simvars['ELECTRICAL GENERATOR AMPS:2'];
     ap(al); assert.equal(al.title, 'ALT Load', 'idempotent');
     const cht = mk('X', 'CHT', ''); ap(cht); assert.equal(cht.title, 'CHT', 'other gauges untouched');

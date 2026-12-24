@@ -15265,6 +15265,9 @@
     const WTE_BARON_ALT_RATED_AMPS = 100;
     const WTE_BARON_ALT_GEN_INDEX = [1, 2];         // L, R
     const WTE_BARON_BUS_VOLT_INDEX = [2, 3];        // L, R alternator buses (probe: follow the ALT switches)
+    // Display lag (seconds) on the ALT Load pointers: the sim's electrical solver steps instantly when an
+    // alternator switches. Same first-order filter as the G36 (wteSmoothedLogic), faster: ~95 % in 1.2 s.
+    const WTE_BARON_ALTLOAD_TAU = 0.4;
 
     function wteBaronAltLoadLogic(genIndex) {
         const logic = {
@@ -15291,8 +15294,8 @@
             cfg.title = m.title;
             if (m.clearUnit) cfg.unit = '';
             if (m.title === 'ALT Load') {
-                cfg.value1 = wteBaronAltLoadLogic(WTE_BARON_ALT_GEN_INDEX[0]);
-                cfg.value2 = wteBaronAltLoadLogic(WTE_BARON_ALT_GEN_INDEX[1]);
+                cfg.value1 = wteSmoothedLogic(wteBaronAltLoadLogic(WTE_BARON_ALT_GEN_INDEX[0]), WTE_BARON_ALTLOAD_TAU);
+                cfg.value2 = wteSmoothedLogic(wteBaronAltLoadLogic(WTE_BARON_ALT_GEN_INDEX[1]), WTE_BARON_ALTLOAD_TAU);
                 cfg.minimum = wteConstLogic(WTE_BARON_ALTLOAD.min);
                 cfg.maximum = wteConstLogic(WTE_BARON_ALTLOAD.max);
                 cfg.colorZones = WTE_BARON_ALTLOAD.zones.map(function (z) { return { color: z.color, begin: wteConstLogic(z.begin), end: wteConstLogic(z.end) }; });
