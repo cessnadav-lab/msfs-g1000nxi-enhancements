@@ -17417,14 +17417,17 @@
     // airframeOptions.annunciationConfig before the PFD's CAS component starts (it is also the
     // source for the reversionary CAS on the MFD). Editing that array in onInstalled changes the
     // CAS without replacing the stock (encrypted, for the G58) panel.xml.
-    //  - CHECK GEAR: Asobo's caution (gear in transit, or on the ground with the handle up). Neither
-    //    the Garmin A36/G36 nor the G58 alert list has a gear message: the real airplanes show gear
-    //    state on the lights by the gear handle, and the warning horn (panel.xml voice alert, left
-    //    alone) covers gear-up landings. Removed.
+    //  - CHECK GEAR: Asobo's caution (gear in transit, or on the ground with the handle up) is removed.
+    //    In its place: a CHECK GEAR *warning* driven by the gear horn rule below. Not Garmin-accurate
+    //    (neither alert list has a gear message; the real horn is airframe audio), but the sim has no
+    //    horn audio for aural_landing_gear, and a CAS warning gets the G1000's repeating warning chime
+    //    (tone_warning, continuous until acknowledged), the best stand-in for the horn available.
     //  - FUEL IMBAL: advisory in both Garmin alert lists. Threshold not published: a guess per
     //    airframe (gallons, left vs right total), with hysteresis so it doesn't flicker.
     // Skipped when the panel already defines a FUEL IMBAL (e.g. an aircraft mod's own panel.xml).
     const WTE_CAS_REMOVE_TEXTS = ['CHECK GEAR'];
+    const WTE_CHECK_GEAR_TEXT = 'CHECK GEAR';
+    const WTE_CHECK_GEAR_UUID = 'wte-check-gear';
     const WTE_FUEL_IMBAL_TEXT = 'FUEL IMBAL';
     const WTE_FUEL_IMBAL_GAL = { g36: 10, g58: 15 };   // guesses; tune when a POH figure turns up
     const WTE_FUEL_IMBAL_HYST_GAL = 2;
@@ -17464,15 +17467,15 @@
 
     /**
      * Edits one parsed annunciation list in place. Returns { removed, added }.
-     * annCtor / advisoryType come from msfssdk (passed in for tests).
+     * annCtor / advisoryType / warningType come from msfssdk (passed in for tests).
      */
-    function wteApplyCasFixesToList(list, key, annCtor, advisoryType) {
+    function wteApplyCasFixesToList(list, key, annCtor, advisoryType, warningType) {
         const res = { removed: 0, added: 0 };
         if (!Array.isArray(list) || !key) return res;
         for (let i = list.length - 1; i >= 0; i--) {
             const a = list[i];
             const text = a && typeof a.text === 'string' ? a.text.trim().toUpperCase() : '';
-            if (WTE_CAS_REMOVE_TEXTS.indexOf(text) >= 0) {
+            if (WTE_CAS_REMOVE_TEXTS.indexOf(text) >= 0 && a.uuid !== WTE_CHECK_GEAR_UUID) {
                 list.splice(i, 1);
                 res.removed++;
             }
@@ -17484,6 +17487,11 @@
             list.push(new annCtor(advisoryType, WTE_FUEL_IMBAL_TEXT, wteFuelImbalLogic(WTE_FUEL_IMBAL_GAL[key]), undefined, 'wte-fuel-imbal'));
             res.added++;
         }
+        const hasGear = list.some(function (a) { return a && a.uuid === WTE_CHECK_GEAR_UUID; });
+        if (!hasGear && typeof annCtor === 'function') {
+            list.unshift(new annCtor(warningType === undefined ? 0 : warningType, WTE_CHECK_GEAR_TEXT, wteGearHornLogic(), undefined, WTE_CHECK_GEAR_UUID));
+            res.added++;
+        }
         return res;
     }
 
@@ -17493,12 +17501,13 @@
             if (!key || typeof document === 'undefined' || typeof document.querySelector !== 'function') return false;
             const annCtor = sdk && sdk.Annunciation;
             const advisory = sdk && sdk.AnnunciationType ? sdk.AnnunciationType.Advisory : 2;
+            const warning = sdk && sdk.AnnunciationType ? sdk.AnnunciationType.Warning : 0;
             let done = false;
             ['wtg1000-pfd', 'wtg1000-mfd'].forEach(function (sel) {
                 const inst = document.querySelector(sel);
                 const ao = inst && inst.airframeOptions;
                 if (!ao || inst.__wteCasFixed) return;
-                wteApplyCasFixesToList(ao.annunciationConfig, key, annCtor, advisory);
+                wteApplyCasFixesToList(ao.annunciationConfig, key, annCtor, advisory, warning);
                 inst.__wteCasFixed = true;
                 done = true;
             });
@@ -17610,15 +17619,16 @@
     // WT's WarningManager.handleWarning starts the sound, then in the same call runs its "turn the
     // one-shot off" path, which stops it at once, so it is never heard. The G1000 starts alert sounds
     // as CONTINUOUS sounds (SoundServerController.startSound, a loop until stopped), so simply dropping
-    // the stop makes it loop forever. Fix: for one-shot alerts, publish a non-continuous play request
-    // instead ('sound_server_play_sound', what SoundServerController.playSound sends; it ends by
-    // itself) and ignore both the start and the stop. Without the event bus, fall back to stopping the
-    // loop after WTE_ONCE_FALLBACK_MS. Other alerts are unchanged.
+    // the stop makes it loop forever. A non-continuous play request ('sound_server_play_sound') was
+    // not heard from the PFD in the sim. Fix: for one-shot alerts, ignore WT's start/stop pair and
+    // instead start the sound, then stop it WTE_ONCE_STOP_MS later; a stopped loop finishes its
+    // current pass, so it plays exactly once (verified in the sim from the PFD console). Without the
+    // event bus, do the same through WT's own start/stop callback. Other alerts are unchanged.
     // WarningManager binds handleWarning per alert when it is constructed, so this is installed at
     // script load and again in onInstalled (which also hands over the bus).
     let voiceOncePatched = false;
     let voiceOncePublisher = null;
-    const WTE_ONCE_FALLBACK_MS = 3500;
+    const WTE_ONCE_STOP_MS = 200;
 
     function setOneShotVoiceAlertBus(bus) {
         try {
@@ -17630,12 +17640,16 @@
         return function (warning, active) {
             if (!(warning && warning.once && warning.soundId)) return cb.apply(this, arguments);
             if (!active) return;                                    // its own immediate stop: ignore
-            if (voiceOncePublisher) {
-                try { voiceOncePublisher.pub('sound_server_play_sound', warning.soundId, true, false); return; } catch (e) {}
+            const pub = voiceOncePublisher, id = warning.soundId, self = this;
+            if (pub) {
+                try {
+                    pub.pub('sound_server_start_sound', id, true, false);
+                    if (typeof setTimeout === 'function') setTimeout(function () { try { pub.pub('sound_server_stop', id, true, false); } catch (e) {} }, WTE_ONCE_STOP_MS);
+                    return;
+                } catch (e) {}
             }
-            const self = this;
-            cb.call(self, warning, true);                           // no bus: loop, then stop it
-            if (typeof setTimeout === 'function') setTimeout(function () { try { cb.call(self, warning, false); } catch (e) {} }, WTE_ONCE_FALLBACK_MS);
+            cb.call(self, warning, true);                           // no bus: WT's start, then its stop
+            if (typeof setTimeout === 'function') setTimeout(function () { try { cb.call(self, warning, false); } catch (e) {} }, WTE_ONCE_STOP_MS);
         };
     }
 

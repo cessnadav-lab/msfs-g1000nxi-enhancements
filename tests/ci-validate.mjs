@@ -396,10 +396,14 @@ test('cas_g36_g58_check_gear_removed_fuel_imbal_added', () => {
   // List edit
   class Ann { constructor(type, text, condition, suffix, uuid) { this.type = type; this.text = text; this.condition = condition; this.suffix = suffix; this.uuid = uuid; } }
   const list = [new Ann(1, 'CHECK GEAR', {}), new Ann(1, 'BUS1 VOLT LO', {}), new Ann(0, 'GEAR UP', {})];
-  const r = c.wteApplyCasFixesToList(list, 'g36', Ann, 2);
-  assert.equal([r.removed, r.added].join(), '1,1');
-  assert.equal(list.map(a => a.text).join(','), 'BUS1 VOLT LO,GEAR UP,FUEL IMBAL', 'only CHECK GEAR removed; FUEL IMBAL appended');
-  const imbal = list[2];
+  const r = c.wteApplyCasFixesToList(list, 'g36', Ann, 2, 0);
+  assert.equal([r.removed, r.added].join(), '1,2');
+  assert.equal(list.map(a => a.text).join(','), 'CHECK GEAR,BUS1 VOLT LO,GEAR UP,FUEL IMBAL', "Asobo's CHECK GEAR replaced by ours; FUEL IMBAL appended");
+  const gear = list[0];
+  assert.equal([gear.type, gear.uuid].join(), '0,wte-check-gear', 'CHECK GEAR is a warning (repeating chime)');
+  simvars['SIM ON GROUND'] = 0; simvars['GEAR HANDLE POSITION'] = 0; simvars['GENERAL ENG THROTTLE LEVER POSITION:1'] = 10;
+  assert.equal(typeof gear.condition.getValueAsNumber(), 'number', 'driven by the gear horn logic');
+  const imbal = list[3];
   assert.equal(imbal.type, 2, 'advisory');
   simvars['FUEL LEFT QUANTITY'] = 30; simvars['FUEL RIGHT QUANTITY'] = 18;
   assert.equal(imbal.condition.getValueAsNumber(), 1, 'G36: 12 gal apart > 10');
@@ -407,8 +411,8 @@ test('cas_g36_g58_check_gear_removed_fuel_imbal_added', () => {
   assert.equal(imbal.condition.getValueAsNumber(), 1, '9 gal: still on (hysteresis)');
   simvars['FUEL RIGHT QUANTITY'] = 23;
   assert.equal(imbal.condition.getValueAsNumber(), 0, '7 gal: off');
-  const r2 = c.wteApplyCasFixesToList(list, 'g36', Ann, 2);
-  assert.equal([r2.removed, r2.added].join(), '0,0', 'idempotent; an existing FUEL IMBAL is kept');
+  const r2 = c.wteApplyCasFixesToList(list, 'g36', Ann, 2, 0);
+  assert.equal([r2.removed, r2.added].join(), '0,0', 'idempotent; our CHECK GEAR and an existing FUEL IMBAL are kept');
   assert.equal(JSON.stringify(c.wteApplyCasFixesToList([new Ann(1, 'CHECK GEAR', {})], null, Ann, 2)), '{"removed":0,"added":0}', 'other aircraft untouched');
   simvars['FUEL LEFT QUANTITY'] = 0; simvars['FUEL RIGHT QUANTITY'] = 0;
 });
@@ -446,8 +450,14 @@ test('gear_horn_rule_and_one_shot_voice_alerts', () => {
   const m = new WM([{ soundId: 'aural_taws_system_test_ok', once: true }, { soundId: 'aural_pull_up', once: false }], (w, a) => calls.push(w.soundId + ':' + a));
   const pubs = [];
   v.setBus({ getPublisher: () => ({ pub: (topic, id) => pubs.push(topic + ':' + id) }) });
-  m.handleWarning(0, 1); m.handleWarning(1, 1); m.handleWarning(1, 0);
-  assert.equal(pubs.join(), 'sound_server_play_sound:aural_taws_system_test_ok', 'one-shot played once (non-continuous)');
+  const timers = []; const realST = sandbox.setTimeout; sandbox.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 0; };
+  try { m.handleWarning(0, 1); m.handleWarning(1, 1); m.handleWarning(1, 0); } finally { sandbox.setTimeout = realST; }
+  assert.equal(timers.length, 1, 'one stop scheduled');
+  assert.ok(timers[0][1] <= 500, 'stopped quickly (finishes its current pass)');
+  timers[0][0]();
+  assert.equal(pubs.slice(-1)[0], 'sound_server_stop:aural_taws_system_test_ok', 'then stopped');
+  pubs.pop();
+  assert.equal(pubs.join(), 'sound_server_start_sound:aural_taws_system_test_ok', 'one-shot started (stop follows shortly)');
   assert.equal(calls.join(), 'aural_pull_up:true,aural_pull_up:false', 'one-shot never started as a loop; others unchanged');
   assert.equal(v.install(WM), true, 'idempotent');
 });

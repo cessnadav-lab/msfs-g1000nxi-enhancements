@@ -5,15 +5,16 @@
     // WT's WarningManager.handleWarning starts the sound, then in the same call runs its "turn the
     // one-shot off" path, which stops it at once, so it is never heard. The G1000 starts alert sounds
     // as CONTINUOUS sounds (SoundServerController.startSound, a loop until stopped), so simply dropping
-    // the stop makes it loop forever. Fix: for one-shot alerts, publish a non-continuous play request
-    // instead ('sound_server_play_sound', what SoundServerController.playSound sends; it ends by
-    // itself) and ignore both the start and the stop. Without the event bus, fall back to stopping the
-    // loop after WTE_ONCE_FALLBACK_MS. Other alerts are unchanged.
+    // the stop makes it loop forever. A non-continuous play request ('sound_server_play_sound') was
+    // not heard from the PFD in the sim. Fix: for one-shot alerts, ignore WT's start/stop pair and
+    // instead start the sound, then stop it WTE_ONCE_STOP_MS later; a stopped loop finishes its
+    // current pass, so it plays exactly once (verified in the sim from the PFD console). Without the
+    // event bus, do the same through WT's own start/stop callback. Other alerts are unchanged.
     // WarningManager binds handleWarning per alert when it is constructed, so this is installed at
     // script load and again in onInstalled (which also hands over the bus).
     let voiceOncePatched = false;
     let voiceOncePublisher = null;
-    const WTE_ONCE_FALLBACK_MS = 3500;
+    const WTE_ONCE_STOP_MS = 200;
 
     function setOneShotVoiceAlertBus(bus) {
         try {
@@ -25,12 +26,16 @@
         return function (warning, active) {
             if (!(warning && warning.once && warning.soundId)) return cb.apply(this, arguments);
             if (!active) return;                                    // its own immediate stop: ignore
-            if (voiceOncePublisher) {
-                try { voiceOncePublisher.pub('sound_server_play_sound', warning.soundId, true, false); return; } catch (e) {}
+            const pub = voiceOncePublisher, id = warning.soundId, self = this;
+            if (pub) {
+                try {
+                    pub.pub('sound_server_start_sound', id, true, false);
+                    if (typeof setTimeout === 'function') setTimeout(function () { try { pub.pub('sound_server_stop', id, true, false); } catch (e) {} }, WTE_ONCE_STOP_MS);
+                    return;
+                } catch (e) {}
             }
-            const self = this;
-            cb.call(self, warning, true);                           // no bus: loop, then stop it
-            if (typeof setTimeout === 'function') setTimeout(function () { try { cb.call(self, warning, false); } catch (e) {} }, WTE_ONCE_FALLBACK_MS);
+            cb.call(self, warning, true);                           // no bus: WT's start, then its stop
+            if (typeof setTimeout === 'function') setTimeout(function () { try { cb.call(self, warning, false); } catch (e) {} }, WTE_ONCE_STOP_MS);
         };
     }
 
