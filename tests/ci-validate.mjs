@@ -429,11 +429,11 @@ test('gear_horn_rule_and_one_shot_voice_alerts', () => {
   const list = [new W(3, stockCond, undefined, undefined, 'aural_landing_gear', false)];
   assert.equal(c.wteApplyGearHornToList(list, 'g58', W, 3), 'replaced');
   assert.notEqual(list[0].condition, stockCond, 'condition replaced');
-  assert.equal(list[0].soundId, 'aural_stall', 'horn uses the stall horn audio (aural_landing_gear has none)');
+  assert.equal(list[0].soundId, 'aural_landing_gear', 'horn sound unchanged until a real horn audio is found');
   assert.equal(c.wteApplyGearHornToList(list, 'g58', W, 3), '', 'idempotent');
   const empty = [];
   assert.equal(c.wteApplyGearHornToList(empty, 'g36', W, 3), 'added');
-  assert.equal(empty[0].soundId, 'aural_stall');
+  assert.equal(empty[0].soundId, 'aural_landing_gear');
   assert.equal(c.wteApplyGearHornToList([], null, W, 3), '', 'other aircraft untouched');
   // one-shot voice alert: the immediate stop is dropped
   const v = sandbox.__WTG1000_VOICE_ONCE__;

@@ -105,11 +105,11 @@
     // horn's throttle switch - OR flaps beyond approach). Replaces that alert's condition, or adds the
     // alert if the panel has none (silent if the aircraft has no aural_landing_gear sound).
     const WTE_GEAR_HORN_SOUND = 'aural_landing_gear';
-    // Asobo's G36/G58 panel.xml names aural_landing_gear, but the sim has no audio for it (silent when
-    // played directly on either display, while aural_stall plays). Sound the horn with the stall horn's
-    // audio: both are warning horns in the real Baron/Bonanza. Edge case: with a stall warning and the
-    // gear horn active together they share one sound, so only one horn is heard.
-    const WTE_GEAR_HORN_PLAY_SOUND = 'aural_stall';
+    // Sound the horn plays. Asobo's G36/G58 panel.xml names aural_landing_gear, but the sim has no audio
+    // for it (silent when played directly on either display). aural_stall is NOT a substitute: in the
+    // NXi it is the "stall, stall" voice. Kept as aural_landing_gear until a real horn sound is found;
+    // the trigger logic is right (verified in the sim), only the audio is missing.
+    const WTE_GEAR_HORN_PLAY_SOUND = WTE_GEAR_HORN_SOUND;
     const WTE_GEAR_HORN_THROTTLE_PCT = 20;
 
     function wteGearHornActive(s) {
