@@ -105,6 +105,11 @@
     // horn's throttle switch - OR flaps beyond approach). Replaces that alert's condition, or adds the
     // alert if the panel has none (silent if the aircraft has no aural_landing_gear sound).
     const WTE_GEAR_HORN_SOUND = 'aural_landing_gear';
+    // Asobo's G36/G58 panel.xml names aural_landing_gear, but the sim has no audio for it (silent when
+    // played directly on either display, while aural_stall plays). Sound the horn with the stall horn's
+    // audio: both are warning horns in the real Baron/Bonanza. Edge case: with a stall warning and the
+    // gear horn active together they share one sound, so only one horn is heard.
+    const WTE_GEAR_HORN_PLAY_SOUND = 'aural_stall';
     const WTE_GEAR_HORN_THROTTLE_PCT = 20;
 
     function wteGearHornActive(s) {
@@ -140,16 +145,19 @@
     /** Edits one parsed voice-alert list in place. Returns 'replaced', 'added' or ''. */
     function wteApplyGearHornToList(list, key, warnCtor, soundOnlyType) {
         if (!Array.isArray(list) || !key) return '';
+        if (list.some(function (x) { return x && x.__wteGearHorn; })) return '';
         const w = list.find(function (x) { return x && x.soundId === WTE_GEAR_HORN_SOUND; });
         if (w) {
-            if (w.__wteGearHorn) return '';
             try { Object.defineProperty(w, 'condition', { value: wteGearHornLogic(), writable: true, configurable: true }); }
             catch (e) { w.condition = wteGearHornLogic(); }
+            try { Object.defineProperty(w, 'soundId', { value: WTE_GEAR_HORN_PLAY_SOUND, writable: true, configurable: true }); }
+            catch (e) { w.soundId = WTE_GEAR_HORN_PLAY_SOUND; }
+            try { if (typeof Name_Z === 'function') w._soundEventId = new Name_Z(WTE_GEAR_HORN_PLAY_SOUND); } catch (e) {}
             w.__wteGearHorn = true;
             return 'replaced';
         }
         if (typeof warnCtor !== 'function') return '';
-        const nw = new warnCtor(soundOnlyType, wteGearHornLogic(), undefined, undefined, WTE_GEAR_HORN_SOUND, false);
+        const nw = new warnCtor(soundOnlyType, wteGearHornLogic(), undefined, undefined, WTE_GEAR_HORN_PLAY_SOUND, false);
         nw.__wteGearHorn = true;
         list.push(nw);
         return 'added';

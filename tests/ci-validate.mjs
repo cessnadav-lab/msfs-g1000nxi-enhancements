@@ -364,6 +364,10 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
     const al = mk('X', 'ALT LOAD', ''); ap(al); assert.equal(al.title, 'ALT Load');
     assert.equal(al.maximum.getValueAsNumber(), 110);
     assert.equal(al.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber()).join(','), 'green:0-100,yellow:100-110');
+    simvars['ELECTRICAL GENERATOR AMPS:1'] = 45; simvars['ELECTRICAL GENERATOR AMPS:2'] = 62;
+    assert.equal(al.value1.getValueAsNumber(), 45, 'L ALT Load = generator 1 amps (100 A rating)');
+    assert.equal(al.value2.getValueAsNumber(), 62, 'R ALT Load = generator 2 amps');
+    delete simvars['ELECTRICAL GENERATOR AMPS:1']; delete simvars['ELECTRICAL GENERATOR AMPS:2'];
     ap(al); assert.equal(al.title, 'ALT Load', 'idempotent');
     const cht = mk('X', 'CHT', ''); ap(cht); assert.equal(cht.title, 'CHT', 'other gauges untouched');
   }
@@ -425,10 +429,11 @@ test('gear_horn_rule_and_one_shot_voice_alerts', () => {
   const list = [new W(3, stockCond, undefined, undefined, 'aural_landing_gear', false)];
   assert.equal(c.wteApplyGearHornToList(list, 'g58', W, 3), 'replaced');
   assert.notEqual(list[0].condition, stockCond, 'condition replaced');
+  assert.equal(list[0].soundId, 'aural_stall', 'horn uses the stall horn audio (aural_landing_gear has none)');
   assert.equal(c.wteApplyGearHornToList(list, 'g58', W, 3), '', 'idempotent');
   const empty = [];
   assert.equal(c.wteApplyGearHornToList(empty, 'g36', W, 3), 'added');
-  assert.equal(empty[0].soundId, 'aural_landing_gear');
+  assert.equal(empty[0].soundId, 'aural_stall');
   assert.equal(c.wteApplyGearHornToList([], null, W, 3), '', 'other aircraft untouched');
   // one-shot voice alert: the immediate stop is dropped
   const v = sandbox.__WTG1000_VOICE_ONCE__;
@@ -659,6 +664,9 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   }), true);
   assert.ok(parsedXml.LeanPage.includes('<Type>Cylinder</Type>') && parsedXml.LeanPage.includes('FFLOW GPH'));
   assert.ok(parsedXml.SystemPage.includes('L:WT1000_Fuel_GalRemaining') && parsedXml.SystemPage.includes('ALT Load %'));
+  assert.ok(parsedXml.SystemPage.includes('ELECTRICAL GENERATOR AMPS:1') && parsedXml.SystemPage.includes('ELECTRICAL GENERATOR AMPS:2'), 'ALT Load = alternator output');
+  assert.ok(parsedXml.SystemPage.includes('ELECTRICAL BUS VOLTAGE:2') && parsedXml.SystemPage.includes('ELECTRICAL BUS VOLTAGE:3'), 'Bus Volts = L/R alternator buses');
+  assert.ok(!parsedXml.SystemPage.includes('ELECTRICAL BUS AMPS'), 'no bus-load simvars');
   assert.equal(typeof g36Pages.systemPage[0].configuration.right.content.getValueAsString, 'function');
   assert.equal(h.wteG36FormatEndurance(74, 13.5), '5:28', 'Garmin graphic: 74.0 GAL / 13.5 GPH');
   assert.equal(h.wteG36FormatEndurance(10, 10), '1:00');

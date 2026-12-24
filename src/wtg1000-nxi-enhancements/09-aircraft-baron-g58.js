@@ -122,9 +122,9 @@
             '<Text><Left>GAL Used</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/></ToFixed></Right></Text>',
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Electrical</Center><Right>-----</Right></Text>',
             '<Text><Left>L</Left><Center>ALT Load %</Center><Right>R</Right></Text>',
-            '<Text><Left><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/></ToFixed></Left><Right><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/></ToFixed></Right></Text>',
+            '<Text><Left><ToFixed precision="0"><Simvar name="ELECTRICAL GENERATOR AMPS:1" unit="amps"/></ToFixed></Left><Right><ToFixed precision="0"><Simvar name="ELECTRICAL GENERATOR AMPS:2" unit="amps"/></ToFixed></Right></Text>',
             '<Text><Left>L</Left><Center>Bus Volts</Center><Right>R</Right></Text>',
-            '<Text><Left><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/></ToFixed></Left><Right><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/></ToFixed></Right></Text>',
+            '<Text><Left><ToFixed precision="1"><Simvar name="ELECTRICAL BUS VOLTAGE:2" unit="volts"/></ToFixed></Left><Right><ToFixed precision="1"><Simvar name="ELECTRICAL BUS VOLTAGE:3" unit="volts"/></ToFixed></Right></Text>',
             '</SystemPage>'
         ].join('\n');
 
@@ -210,6 +210,28 @@
         min: 0, max: 110,
         zones: [{ color: 'green', begin: 0, end: 100 }, { color: 'yellow', begin: 100, end: 110 }]
     };
+    // ALT Load = each alternator's own output as % of its rating. The stock gauge reads ELECTRICAL BUS
+    // AMPS:1/2, which are bus loads (bus 1 is a main bus that barely moves; the alternator buses are 2
+    // and 3, and an off alternator's bus still reads its own ~13 A load fed from the other side).
+    // v2 electrical: ELECTRICAL GENERATOR AMPS:n is the alternator's output (GENALT simvars read 0).
+    // Textron G58 S&D 9.3: two 100-amp alternators, so amps = percent.
+    const WTE_BARON_ALT_RATED_AMPS = 100;
+    const WTE_BARON_ALT_GEN_INDEX = [1, 2];         // L, R
+    const WTE_BARON_BUS_VOLT_INDEX = [2, 3];        // L, R alternator buses (probe: follow the ALT switches)
+
+    function wteBaronAltLoadLogic(genIndex) {
+        const logic = {
+            getValue: function () {
+                try {
+                    const a = Number(SimVar.GetSimVarValue('ELECTRICAL GENERATOR AMPS:' + genIndex, 'amps')) || 0;
+                    return Math.max(0, a) * 100 / WTE_BARON_ALT_RATED_AMPS;
+                } catch (e) { return 0; }
+            },
+            getValueAsNumber: function () { return logic.getValue(); },
+            getValueAsString: function () { return String(logic.getValue()); }
+        };
+        return logic;
+    }
 
     /** Sets a stock Engine-page gauge's title to the Garmin text; ALT Load also gets its 0-110 scale. */
     function wteApplyBaronEisTitle(cfg) {
@@ -222,6 +244,8 @@
             cfg.title = m.title;
             if (m.clearUnit) cfg.unit = '';
             if (m.title === 'ALT Load') {
+                cfg.value1 = wteBaronAltLoadLogic(WTE_BARON_ALT_GEN_INDEX[0]);
+                cfg.value2 = wteBaronAltLoadLogic(WTE_BARON_ALT_GEN_INDEX[1]);
                 cfg.minimum = wteConstLogic(WTE_BARON_ALTLOAD.min);
                 cfg.maximum = wteConstLogic(WTE_BARON_ALTLOAD.max);
                 cfg.colorZones = WTE_BARON_ALTLOAD.zones.map(function (z) { return { color: z.color, begin: wteConstLogic(z.begin), end: wteConstLogic(z.end) }; });
