@@ -69,6 +69,7 @@
                 installOneShotVoiceAlertFix();
                 installLeanAssistPeakFix();
                 applyBaronTwinCylinderLayout();
+                installFuelTotalizerGroundSync(this.binder && this.binder.bus);
                 try { installG36G58DisplayPower(); } catch (e) {}
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();

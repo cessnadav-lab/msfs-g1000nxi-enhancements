@@ -490,6 +490,23 @@ test('lean_assist_peak_never_positive', () => {
   assert.equal(f.delta, -20, 'WT shows value - running peak');
 });
 
+test('fuel_totalizer_ground_sync', () => {
+  const F = sandbox.__WTG1000_FUEL_SYNC__;
+  assert.ok(F, '__WTG1000_FUEL_SYNC__ must be exposed');
+  let r = F.step(null, true, false, 166, 94, 0);
+  assert.equal(r.set, null, 'waits for the tanks to be steady');
+  r = F.step(r.state, true, false, 166, 94, 1);
+  r = F.step(r.state, true, false, 166, 94, 3.5);
+  assert.equal(r.set, 166, 'on the ground, engines off, steady 3 s, 72 gal apart: GAL REM set to the tanks');
+  let s = F.step(r.state, true, false, 150, 166, 4);
+  assert.equal(s.set, null, 'an EFB change restarts the steady timer');
+  s = F.step(s.state, true, false, 150, 166, 7.5);
+  assert.equal(s.set, 150, 'then syncs to the new load');
+  assert.equal(F.step(s.state, true, false, 150, 150.3, 20).set, null, 'within tolerance: nothing');
+  assert.equal(F.step(s.state, true, true, 150, 94, 20).set, null, 'an engine running: totalizer untouched');
+  assert.equal(F.step(s.state, false, false, 150, 94, 20).set, null, 'airborne: untouched');
+});
+
 test('taws_dont_sink_departure_only', () => {
   const t = sandbox.__WTG1000_TAWS_HELPER__;
   assert.ok(t, '__WTG1000_TAWS_HELPER__ must be exposed');
