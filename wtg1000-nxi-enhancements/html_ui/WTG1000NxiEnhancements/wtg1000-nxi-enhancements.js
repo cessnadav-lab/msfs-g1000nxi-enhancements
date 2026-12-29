@@ -17420,16 +17420,22 @@
     // airframeOptions.annunciationConfig before the PFD's CAS component starts (it is also the
     // source for the reversionary CAS on the MFD). Editing that array in onInstalled changes the
     // CAS without replacing the stock (encrypted, for the G58) panel.xml.
-    //  - CHECK GEAR: Asobo's caution (gear in transit, or on the ground with the handle up) is removed.
-    //    In its place: a CHECK GEAR *warning* driven by the gear horn rule below. Not Garmin-accurate
-    //    (neither alert list has a gear message; the real horn is airframe audio), but the sim has no
-    //    horn audio for aural_landing_gear, and a CAS warning gets the G1000's repeating warning chime
-    //    (tone_warning, continuous until acknowledged), the best stand-in for the horn available.
+    //  - Gear: Asobo's CHECK GEAR caution (gear in transit, or on the ground with the handle up) and,
+    //    on the G36, Asobo's GEAR UP (throttle exactly 0 % or full flaps: practically never true) are
+    //    removed. In their place one *warning* driven by the gear horn rule below, named per airframe:
+    //    G36 "GEAR UP" (Garmin G1000 Cockpit Reference Guide A36/G36: "gear up with power below 12 in Hg
+    //    or flaps down", audio = the airframe horn); G58 "CHECK GEAR" (no published rule found yet).
+    //    The sim has no horn audio for aural_landing_gear, so the warning's repeating chime
+    //    (tone_warning, continuous until acknowledged) is the stand-in for the horn.
     //  - FUEL IMBAL: advisory in both Garmin alert lists. Threshold not published: a guess per
     //    airframe (gallons, left vs right total), with hysteresis so it doesn't flicker.
     // Skipped when the panel already defines a FUEL IMBAL (e.g. an aircraft mod's own panel.xml).
-    const WTE_CAS_REMOVE_TEXTS = ['CHECK GEAR'];
-    const WTE_CHECK_GEAR_TEXT = 'CHECK GEAR';
+    // Per airframe: alert text, texts of Asobo's gear alerts to remove, and the horn's low-power rule
+    // (mapInHg: any engine's manifold pressure below it; throttlePct: any throttle below it).
+    const WTE_GEAR_ALERT = {
+        g36: { text: 'GEAR UP', remove: ['CHECK GEAR', 'GEAR UP'], mapInHg: 12 },
+        g58: { text: 'CHECK GEAR', remove: ['CHECK GEAR'], throttlePct: 20 }
+    };
     const WTE_CHECK_GEAR_UUID = 'wte-check-gear';
     const WTE_FUEL_IMBAL_TEXT = 'FUEL IMBAL';
     const WTE_FUEL_IMBAL_GAL = { g36: 10, g58: 15 };   // guesses; tune when a POH figure turns up
@@ -17478,7 +17484,7 @@
         for (let i = list.length - 1; i >= 0; i--) {
             const a = list[i];
             const text = a && typeof a.text === 'string' ? a.text.trim().toUpperCase() : '';
-            if (WTE_CAS_REMOVE_TEXTS.indexOf(text) >= 0 && a.uuid !== WTE_CHECK_GEAR_UUID) {
+            if (WTE_GEAR_ALERT[key] && WTE_GEAR_ALERT[key].remove.indexOf(text) >= 0 && a.uuid !== WTE_CHECK_GEAR_UUID) {
                 list.splice(i, 1);
                 res.removed++;
             }
@@ -17492,7 +17498,7 @@
         }
         const hasGear = list.some(function (a) { return a && a.uuid === WTE_CHECK_GEAR_UUID; });
         if (!hasGear && typeof annCtor === 'function') {
-            list.unshift(new annCtor(warningType === undefined ? 0 : warningType, WTE_CHECK_GEAR_TEXT, wteGearHornLogic(), undefined, WTE_CHECK_GEAR_UUID));
+            list.unshift(new annCtor(warningType === undefined ? 0 : warningType, WTE_GEAR_ALERT[key].text, wteGearHornLogic(key), undefined, WTE_CHECK_GEAR_UUID));
             res.added++;
         }
         return res;
@@ -17525,39 +17531,50 @@
     // -------------------------------------------------------------------------
     // Asobo's condition: gear handle up AND (flaps index > 1 OR throttle exactly 0 %). With a hardware
     // throttle 0 % is rarely reached and index 2 is full flaps, so the horn practically never sounds.
-    // Rule here: in flight, gear not down and locked, and (any throttle below 20 % - stand-in for the
-    // horn's throttle switch - OR flaps beyond approach). Replaces that alert's condition, or adds the
-    // alert if the panel has none (silent if the aircraft has no aural_landing_gear sound).
+    // Rule here: in flight, gear not down and locked, and (low power OR flaps beyond approach). Low
+    // power per airframe (WTE_GEAR_ALERT): G36 manifold pressure below 12 in Hg (Garmin CRG); G58 any
+    // throttle below 20 % (stand-in for the horn's throttle switch). Replaces that alert's condition,
+    // or adds the alert if the panel has none (silent if the aircraft has no aural_landing_gear sound).
     const WTE_GEAR_HORN_SOUND = 'aural_landing_gear';
     // Sound the horn plays. Asobo's G36/G58 panel.xml names aural_landing_gear, but the sim has no audio
     // for it (silent when played directly on either display). aural_stall is NOT a substitute: in the
     // NXi it is the "stall, stall" voice. Kept as aural_landing_gear until a real horn sound is found;
     // the trigger logic is right (verified in the sim), only the audio is missing.
     const WTE_GEAR_HORN_PLAY_SOUND = WTE_GEAR_HORN_SOUND;
-    const WTE_GEAR_HORN_THROTTLE_PCT = 20;
 
-    function wteGearHornActive(s) {
+    /** Pure (testable). rule: WTE_GEAR_ALERT entry; defaults to the G58 (throttle) rule. */
+    function wteGearHornActive(s, rule) {
+        const r = rule || WTE_GEAR_ALERT.g58;
         if (s.onGround) return false;
         const notDown = !s.handleDown || s.gear.some(function (p) { return p < 99.5; });
         if (!notDown) return false;
-        const lowPower = s.throttles.some(function (t) { return t < WTE_GEAR_HORN_THROTTLE_PCT; });
+        const lowPower = r.mapInHg !== undefined
+            ? (s.maps || []).some(function (m) { return m < r.mapInHg; })
+            : s.throttles.some(function (t) { return t < r.throttlePct; });
         return lowPower || s.flapsIndex > 1;
     }
 
-    function wteGearHornLogic() {
+    function wteGearHornLogic(key) {
+        const rule = WTE_GEAR_ALERT[key] || WTE_GEAR_ALERT.g58;
         const logic = {
             getValue: function () {
                 try {
                     const n = Math.max(1, Math.min(2, Math.round(Number(SimVar.GetSimVarValue('NUMBER OF ENGINES', 'number')) || 1)));
                     const throttles = [];
-                    for (let i = 1; i <= n; i++) throttles.push(Number(SimVar.GetSimVarValue('GENERAL ENG THROTTLE LEVER POSITION:' + i, 'percent')) || 0);
+                    const maps = [];
+                    for (let i = 1; i <= n; i++) {
+                        throttles.push(Number(SimVar.GetSimVarValue('GENERAL ENG THROTTLE LEVER POSITION:' + i, 'percent')) || 0);
+                        const m = Number(SimVar.GetSimVarValue('RECIP ENG MANIFOLD PRESSURE:' + i, 'inHG'));
+                        maps.push(isFinite(m) ? m : 99);
+                    }
                     return wteGearHornActive({
                         onGround: !!SimVar.GetSimVarValue('SIM ON GROUND', 'bool'),
                         handleDown: !!SimVar.GetSimVarValue('GEAR HANDLE POSITION', 'bool'),
                         gear: ['CENTER', 'LEFT', 'RIGHT'].map(function (g) { return Number(SimVar.GetSimVarValue('GEAR ' + g + ' POSITION', 'percent')) || 0; }),
                         throttles: throttles,
+                        maps: maps,
                         flapsIndex: Number(SimVar.GetSimVarValue('FLAPS HANDLE INDEX', 'number')) || 0
-                    }) ? 1 : 0;
+                    }, rule) ? 1 : 0;
                 } catch (e) { return 0; }
             },
             getValueAsNumber: function () { return logic.getValue(); },
@@ -17572,8 +17589,8 @@
         if (list.some(function (x) { return x && x.__wteGearHorn; })) return '';
         const w = list.find(function (x) { return x && x.soundId === WTE_GEAR_HORN_SOUND; });
         if (w) {
-            try { Object.defineProperty(w, 'condition', { value: wteGearHornLogic(), writable: true, configurable: true }); }
-            catch (e) { w.condition = wteGearHornLogic(); }
+            try { Object.defineProperty(w, 'condition', { value: wteGearHornLogic(key), writable: true, configurable: true }); }
+            catch (e) { w.condition = wteGearHornLogic(key); }
             try { Object.defineProperty(w, 'soundId', { value: WTE_GEAR_HORN_PLAY_SOUND, writable: true, configurable: true }); }
             catch (e) { w.soundId = WTE_GEAR_HORN_PLAY_SOUND; }
             try { if (typeof Name_Z === 'function') w._soundEventId = new Name_Z(WTE_GEAR_HORN_PLAY_SOUND); } catch (e) {}
@@ -17581,7 +17598,7 @@
             return 'replaced';
         }
         if (typeof warnCtor !== 'function') return '';
-        const nw = new warnCtor(soundOnlyType, wteGearHornLogic(), undefined, undefined, WTE_GEAR_HORN_PLAY_SOUND, false);
+        const nw = new warnCtor(soundOnlyType, wteGearHornLogic(key), undefined, undefined, WTE_GEAR_HORN_PLAY_SOUND, false);
         nw.__wteGearHorn = true;
         list.push(nw);
         return 'added';
@@ -17611,6 +17628,7 @@
             wteApplyCasFixesToList: wteApplyCasFixesToList,
             gallons: WTE_FUEL_IMBAL_GAL,
             wteGearHornActive: wteGearHornActive,
+            gearAlert: WTE_GEAR_ALERT,
             wteApplyGearHornToList: wteApplyGearHornToList
         };
     } catch (e) {}

@@ -403,13 +403,16 @@ test('cas_g36_g58_check_gear_removed_fuel_imbal_added', () => {
   class Ann { constructor(type, text, condition, suffix, uuid) { this.type = type; this.text = text; this.condition = condition; this.suffix = suffix; this.uuid = uuid; } }
   const list = [new Ann(1, 'CHECK GEAR', {}), new Ann(1, 'BUS1 VOLT LO', {}), new Ann(0, 'GEAR UP', {})];
   const r = c.wteApplyCasFixesToList(list, 'g36', Ann, 2, 0);
-  assert.equal([r.removed, r.added].join(), '1,2');
-  assert.equal(list.map(a => a.text).join(','), 'CHECK GEAR,BUS1 VOLT LO,GEAR UP,FUEL IMBAL', "Asobo's CHECK GEAR replaced by ours; FUEL IMBAL appended");
+  assert.equal([r.removed, r.added].join(), '2,2');
+  assert.equal(list.map(a => a.text).join(','), 'GEAR UP,BUS1 VOLT LO,FUEL IMBAL', "G36: Asobo's CHECK GEAR and GEAR UP replaced by our GEAR UP (Garmin CRG name); FUEL IMBAL appended");
   const gear = list[0];
-  assert.equal([gear.type, gear.uuid].join(), '0,wte-check-gear', 'CHECK GEAR is a warning (repeating chime)');
+  assert.equal([gear.type, gear.uuid].join(), '0,wte-check-gear', 'GEAR UP is a warning (repeating chime)');
+  const l58 = [new Ann(1, 'CHECK GEAR', {}), new Ann(0, 'GEAR UP', {})];
+  c.wteApplyCasFixesToList(l58, 'g58', Ann, 2, 0);
+  assert.equal(l58.map(a => a.text).join(','), 'CHECK GEAR,GEAR UP,FUEL IMBAL', 'G58 unchanged: our CHECK GEAR replaces Asobo\'s, other texts kept');
   simvars['SIM ON GROUND'] = 0; simvars['GEAR HANDLE POSITION'] = 0; simvars['GENERAL ENG THROTTLE LEVER POSITION:1'] = 10;
   assert.equal(typeof gear.condition.getValueAsNumber(), 'number', 'driven by the gear horn logic');
-  const imbal = list[3];
+  const imbal = list[2];
   assert.equal(imbal.type, 2, 'advisory');
   simvars['FUEL LEFT QUANTITY'] = 30; simvars['FUEL RIGHT QUANTITY'] = 18;
   assert.equal(imbal.condition.getValueAsNumber(), 1, 'G36: 12 gal apart > 10');
@@ -418,14 +421,19 @@ test('cas_g36_g58_check_gear_removed_fuel_imbal_added', () => {
   simvars['FUEL RIGHT QUANTITY'] = 23;
   assert.equal(imbal.condition.getValueAsNumber(), 0, '7 gal: off');
   const r2 = c.wteApplyCasFixesToList(list, 'g36', Ann, 2, 0);
-  assert.equal([r2.removed, r2.added].join(), '0,0', 'idempotent; our CHECK GEAR and an existing FUEL IMBAL are kept');
+  assert.equal([r2.removed, r2.added].join(), '0,0', 'idempotent; our GEAR UP and an existing FUEL IMBAL are kept');
   assert.equal(JSON.stringify(c.wteApplyCasFixesToList([new Ann(1, 'CHECK GEAR', {})], null, Ann, 2)), '{"removed":0,"added":0}', 'other aircraft untouched');
   simvars['FUEL LEFT QUANTITY'] = 0; simvars['FUEL RIGHT QUANTITY'] = 0;
 });
 
 test('gear_horn_rule_and_one_shot_voice_alerts', () => {
   const c = sandbox.__WTG1000_CAS_HELPER__;
-  const H = (o) => c.wteGearHornActive(Object.assign({ onGround: false, handleDown: false, gear: [0, 0, 0], throttles: [50, 50], flapsIndex: 0 }, o));
+  const H = (o) => c.wteGearHornActive(Object.assign({ onGround: false, handleDown: false, gear: [0, 0, 0], throttles: [50, 50], flapsIndex: 0 }, o), c.gearAlert.g58);
+  const H36 = (o) => c.wteGearHornActive(Object.assign({ onGround: false, handleDown: false, gear: [0, 0, 0], throttles: [5], maps: [20], flapsIndex: 0 }, o), c.gearAlert.g36);
+  assert.equal(H36({}), false, 'G36: 20 inHg, throttle position ignored: quiet');
+  assert.equal(H36({ maps: [11.5] }), true, 'G36: below 12 inHg (Garmin CRG)');
+  assert.equal(H36({ flapsIndex: 2 }), true, 'G36: flaps down');
+  assert.equal(H36({ maps: [11], handleDown: true, gear: [100, 100, 100] }), false, 'G36: down and locked: quiet');
   assert.equal(H({}), false, 'gear up, cruise power, clean: quiet');
   assert.equal(H({ throttles: [50, 15] }), true, 'one throttle below 20 %');
   assert.equal(H({ flapsIndex: 2 }), true, 'flaps beyond approach');
