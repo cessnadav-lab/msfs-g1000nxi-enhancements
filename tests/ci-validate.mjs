@@ -358,6 +358,23 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
   assert.deepEqual(fuelEvents.map(e => e.d.amount), [136, 194]);
 });
 
+test('fuel_totalizer_ground_sync', () => {
+  const F = sandbox.__WTG1000_FUEL_SYNC__;
+  assert.ok(F, '__WTG1000_FUEL_SYNC__ must be exposed');
+  let r = F.step(null, true, false, 166, 94, 0);
+  assert.equal(r.set, null, 'waits for the tanks to be steady');
+  r = F.step(r.state, true, false, 166, 94, 1);
+  r = F.step(r.state, true, false, 166, 94, 3.5);
+  assert.equal(r.set, 166, 'on the ground, engines off, steady 3 s, 72 gal apart: GAL REM set to the tanks');
+  let s = F.step(r.state, true, false, 150, 166, 4);
+  assert.equal(s.set, null, 'an EFB change restarts the steady timer');
+  s = F.step(s.state, true, false, 150, 166, 7.5);
+  assert.equal(s.set, 150, 'then syncs to the new load');
+  assert.equal(F.step(s.state, true, false, 150, 150.3, 20).set, null, 'within tolerance: nothing');
+  assert.equal(F.step(s.state, true, true, 150, 94, 20).set, null, 'an engine running: totalizer untouched');
+  assert.equal(F.step(s.state, false, false, 150, 94, 20).set, null, 'airborne: untouched');
+});
+
 test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   const h = sandbox.__WTG1000_G36_HELPER__;
   assert.ok(h, '__WTG1000_G36_HELPER__ must be exposed');

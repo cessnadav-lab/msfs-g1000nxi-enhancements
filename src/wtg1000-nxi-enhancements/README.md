@@ -18,4 +18,5 @@
 | `08-navcom-green-display.js` | **Core G1000**: Exclusive pilot COM TX green highlight & separate COMM Station ID box | Auto-yields if host aircraft renders its own custom COM station ID (`hasNativeCustomComIdent`) |
 | `09-aircraft-baron-g58.js` | **Aircraft Patch (MSFS 2024)**: Restores missing Beechcraft Baron G58 EIS `<LeanPage>` & `<SystemPage>` + `136/194 GAL` presets *(see `docs/upstream/packet-1-baron-g58-msfs2024-eis.md`)* | Strictly gated to Baron G58 AND yields immediately if `gc.leanPage && gc.systemPage` already exist |
 | `10-aircraft-carenado-ct182t.js` | **Aircraft Patch (3rd-Party)**: Carenado CT182T POH V-speed defaults (`76/55/58/80`) & C172 copy-paste EIS fixes (`2400 RPM`, `43.5 GAL`, `200–500°F CHT`, `64/87 GAL`) | Strictly gated to Carenado CT182T AND yields automatically if Carenado updates stock speeds or EIS gauges |
+| `16-fuel-totalizer-ground-sync.js` | **All aircraft**: `GAL REM` re-syncs to the tanks on the ground with the engines off | Untouched in the air or with an engine running |
 | `99-plugin-bootstrap.js` | `WTG1000NxiEnhancementsPlugin` lifecycle hooks & `sdk.registerPlugin(...)` | — |

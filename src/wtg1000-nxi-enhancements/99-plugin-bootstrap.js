@@ -62,6 +62,7 @@
                 applyBaronG58TwinDials();
                 ensureBonanzaG36EisLeanAndSystemPages();
                 applyBonanzaG36EisFixes();
+                installFuelTotalizerGroundSync(this.binder && this.binder.bus);
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {
