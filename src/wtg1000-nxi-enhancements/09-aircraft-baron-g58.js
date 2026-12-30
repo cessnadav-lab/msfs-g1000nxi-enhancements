@@ -131,12 +131,12 @@
         return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';
     }
 
+    // Both displays: the PFD shows the same EIS and softkeys in reversionary mode.
     function ensureBaronG58EisLeanAndSystemPages(explicitInst) {
         try {
-            if (!isMfdContext && !explicitInst) return false;
             if (!isBaronG58Airframe()) return false;
             const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
-                ? document.querySelector('wtg1000-mfd')
+                ? (document.querySelector('wtg1000-mfd') || document.querySelector('wtg1000-pfd'))
                 : null);
             if (!inst || !inst.airframeOptions || !inst.airframeOptions.gaugeConfig || !inst.gaugeFactory) {
                 return false;

@@ -1235,6 +1235,64 @@ test('out_of_range_loc_no_centered_needle_no_stale_ident_or_gs', () => {
   }
 });
 
+test('pfd_reversionary_lean_and_system_pages', () => {
+  // A second display: the PFD bundle, no MFD. Both aircraft get the Lean and System pages there too.
+  const pfdInst = {};
+  const page = { getElementsByTagName: (n) => [{ tagName: n }] };
+  const pfd = Object.assign({}, sandbox, {
+    g1000nximfd: undefined,
+    g1000nxipfd: { G1000AvionicsPlugin: sandbox.g1000nximfd.G1000AvionicsPlugin },
+    ScreenState: { OFF: 0, REVERSIONARY: 3, ON: 4 },
+    DOMParser: class { parseFromString() { return page; } },
+    document: Object.assign({}, sandbox.document, { querySelector: (s) => (s === 'wtg1000-pfd' ? pfdInst : null) })
+  });
+  for (const k of Object.keys(pfd)) if (k.startsWith('__')) delete pfd[k];    // markers left by the MFD's copy
+  pfd.window = pfd.globalThis = pfd.self = pfd;
+  vm.createContext(pfd);
+  vm.runInContext(bundleCode, pfd, { filename: 'wtg1000-nxi-enhancements.js' });
+  const fresh = () => {
+    pfdInst.airframeOptions = { gaugeConfig: { enginePage: [{}] } };
+    pfdInst.gaugeFactory = { _parseConfig: (el) => [{ tag: el.tagName }] };
+    return pfdInst.airframeOptions.gaugeConfig;
+  };
+  const saved = [simvars['TITLE'], simvars['ATC MODEL'], simvars['NUMBER OF ENGINES']];
+  Object.assign(simvars, { 'TITLE': 'Beechcraft Bonanza G36 Asobo', 'ATC MODEL': 'TT:ATCCOM.AC_MODEL_BE36.0.text', 'NUMBER OF ENGINES': 1 });
+  let gc = fresh();
+  assert.equal(pfd.__WTG1000_G36_HELPER__.ensureBonanzaG36EisLeanAndSystemPages(), true, 'G36 PFD');
+  assert.ok(gc.leanPage && gc.systemPage);
+  Object.assign(simvars, { 'TITLE': 'Beech Baron G58 Asobo', 'ATC MODEL': 'TT:ATCCOM.AC_MODEL_BE58.0.text', 'NUMBER OF ENGINES': 2 });
+  gc = fresh();
+  assert.equal(pfd.__WTG1000_EIS_HELPER__.ensureBaronG58EisLeanAndSystemPages(), true, 'G58 PFD');
+  assert.ok(gc.leanPage && gc.systemPage);
+  [simvars['TITLE'], simvars['ATC MODEL'], simvars['NUMBER OF ENGINES']] = saved;
+
+  // Softkeys and page agree when reversionary mode starts and ends.
+  const menus = {}, stack = [], sent = [];
+  for (const n of ['root', 'xpdr', 'engine-menu', 'lean-menu', 'system-menu', 'fuel-rem-menu']) menus[n] = { n };
+  const menuSystem = {
+    getMenu: (n) => menus[n], pushMenu: (n) => stack.push(menus[n]), clear: () => { stack.length = 0; },
+    get currentMenu() { return stack[stack.length - 1]; }
+  };
+  let onState = null;
+  const bus = {
+    getPublisher: () => ({ pub: (...a) => sent.push(a) }),
+    getSubscriber: () => ({ on: (t) => ({ handle: (f) => { if (t === 'vc_screen_state') onState = f; } }) })
+  };
+  menuSystem.pushMenu('root');
+  assert.equal(pfd.__WTG1000_PFD_REV_EIS__.install({ bus, menuSystem }), true);
+  onState({ current: 4 });
+  assert.equal(sent.length, 0, 'normal mode: nothing sent');
+  onState({ current: 3 }); onState({ current: 3 });
+  assert.deepEqual(sent, [['eis_page_select', 0, false, false]], 'Engine page once, on this display only');
+  menuSystem.pushMenu('lean-menu');
+  onState({ current: 4 });
+  assert.equal(menuSystem.currentMenu, menus.root, 'engine softkeys closed on leaving');
+  menuSystem.pushMenu('xpdr');
+  onState({ current: 3 });
+  assert.equal(menuSystem.currentMenu, menus.xpdr, 'other softkeys left alone');
+  assert.equal(sandbox.__WTG1000_PFD_REV_EIS__.install({ bus, menuSystem }), false, 'not on the MFD');
+});
+
 test('instructor_station_bitmask_parity_and_failures_only_scope', () => {
   const failEngineSrc = fs.readFileSync(path.join(repoRoot, 'src/wtg1000-nxi-enhancements/07-avionics-failure-engine.js'), 'utf8');
   const stationHtml = fs.readFileSync(path.join(repoRoot, 'instructor-station/webui/index.html'), 'utf8');

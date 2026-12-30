@@ -70,7 +70,7 @@
     let baronTwinCylTimer = null;
     function applyBaronTwinCylinderLayout() {
         try {
-            if (!isMfdContext || typeof document === 'undefined' || !isBaronG58Airframe()) return false;
+            if (typeof document === 'undefined' || !isBaronG58Airframe()) return false;
             const run = function () {
                 try {
                     const els = document.querySelectorAll('.chtegt-container');

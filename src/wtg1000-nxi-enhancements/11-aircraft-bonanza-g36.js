@@ -642,13 +642,12 @@
         getValueAsNumber: function () { return 0; }
     };
 
-    /** MFD only (the reversionary PFD shows just the Engine page). Adds whichever page is missing. */
+    /** Adds whichever page is missing, on both displays (the PFD shows the same EIS in reversionary mode). */
     function ensureBonanzaG36EisLeanAndSystemPages(explicitInst) {
         try {
-            if (!isMfdContext && !explicitInst) return false;
             if (!isBonanzaG36Airframe()) return false;
             const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
-                ? document.querySelector('wtg1000-mfd') : null);
+                ? (document.querySelector('wtg1000-mfd') || document.querySelector('wtg1000-pfd')) : null);
             if (!inst || !inst.airframeOptions || !inst.airframeOptions.gaugeConfig || !inst.gaugeFactory) return false;
             const gc = inst.airframeOptions.gaugeConfig;
             if (gc.leanPage && gc.systemPage) return false;

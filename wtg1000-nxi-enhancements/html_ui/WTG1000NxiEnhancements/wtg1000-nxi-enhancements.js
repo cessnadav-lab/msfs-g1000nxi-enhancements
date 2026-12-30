@@ -15178,12 +15178,12 @@
         return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';
     }
 
+    // Both displays: the PFD shows the same EIS and softkeys in reversionary mode.
     function ensureBaronG58EisLeanAndSystemPages(explicitInst) {
         try {
-            if (!isMfdContext && !explicitInst) return false;
             if (!isBaronG58Airframe()) return false;
             const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
-                ? document.querySelector('wtg1000-mfd')
+                ? (document.querySelector('wtg1000-mfd') || document.querySelector('wtg1000-pfd'))
                 : null);
             if (!inst || !inst.airframeOptions || !inst.airframeOptions.gaugeConfig || !inst.gaugeFactory) {
                 return false;
@@ -17148,13 +17148,12 @@
         getValueAsNumber: function () { return 0; }
     };
 
-    /** MFD only (the reversionary PFD shows just the Engine page). Adds whichever page is missing. */
+    /** Adds whichever page is missing, on both displays (the PFD shows the same EIS in reversionary mode). */
     function ensureBonanzaG36EisLeanAndSystemPages(explicitInst) {
         try {
-            if (!isMfdContext && !explicitInst) return false;
             if (!isBonanzaG36Airframe()) return false;
             const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
-                ? document.querySelector('wtg1000-mfd') : null);
+                ? (document.querySelector('wtg1000-mfd') || document.querySelector('wtg1000-pfd')) : null);
             if (!inst || !inst.airframeOptions || !inst.airframeOptions.gaugeConfig || !inst.gaugeFactory) return false;
             const gc = inst.airframeOptions.gaugeConfig;
             if (gc.leanPage && gc.systemPage) return false;
@@ -17778,7 +17777,7 @@
     let baronTwinCylTimer = null;
     function applyBaronTwinCylinderLayout() {
         try {
-            if (!isMfdContext || typeof document === 'undefined' || !isBaronG58Airframe()) return false;
+            if (typeof document === 'undefined' || !isBaronG58Airframe()) return false;
             const run = function () {
                 try {
                     const els = document.querySelectorAll('.chtegt-container');
@@ -17865,6 +17864,54 @@
         window.__WTG1000_FUEL_SYNC__ = { step: wteFuelSyncStep, tol: WTE_FUELSYNC_TOL_GAL, steadyS: WTE_FUELSYNC_STEADY_S };
     } catch (e) {}
 
+    // =========================================================================
+    // 18. PFD reversionary mode: EIS page and softkeys agree
+    // =========================================================================
+    // In reversionary mode the PFD has the same Engine / Lean / System pages and softkeys as the MFD.
+    // WT sends page selections to both displays, but each display has its own softkeys. So the PFD could
+    // come up on the page last used on the MFD (e.g. Lean) while its softkeys say Engine, or keep an engine
+    // softkey level after reversionary mode ends. On entering reversionary mode: Engine page (this display
+    // only) and root softkeys. On leaving: root softkeys, if an engine level was open.
+    const WTE_EIS_MENUS = ['engine-menu', 'lean-menu', 'system-menu', 'fuel-rem-menu'];
+    let pfdReversionaryEisInstalled = false;
+
+    /** Goes back to the root softkeys if an engine level is showing. Leaves any other level alone. */
+    function wteCloseEisSoftkeys(menuSystem) {
+        if (!menuSystem || typeof menuSystem.getMenu !== 'function') return false;
+        const current = menuSystem.currentMenu;
+        if (!current || !WTE_EIS_MENUS.some(function (name) { return menuSystem.getMenu(name) === current; })) return false;
+        menuSystem.clear();
+        menuSystem.pushMenu('root');
+        return true;
+    }
+
+    function installPfdReversionaryEis(binder, isPfd) {
+        try {
+            if (!(isPfd === undefined ? !!window.g1000nxipfd : isPfd) || pfdReversionaryEisInstalled) return false;
+            const reversionary = window.ScreenState && window.ScreenState.REVERSIONARY;
+            if (reversionary === undefined || !binder || !binder.bus || !binder.menuSystem) return false;
+            const pub = binder.bus.getPublisher();
+            let was = false;
+            binder.bus.getSubscriber().on('vc_screen_state').handle(function (state) {
+                try {
+                    const is = !!state && state.current === reversionary;
+                    if (is === was) return;
+                    was = is;
+                    wteCloseEisSoftkeys(binder.menuSystem);
+                    if (is) pub.pub('eis_page_select', 0, false, false);    // 0 = EISPageTypes.Engine; not synced to the MFD
+                } catch (e) {}
+            });
+            pfdReversionaryEisInstalled = true;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    try {
+        window.__WTG1000_PFD_REV_EIS__ = { install: installPfdReversionaryEis, closeSoftkeys: wteCloseEisSoftkeys };
+    } catch (e) {}
+
     let hasInstalledPluginInstance = false;
 
     class WTG1000NxiEnhancementsPlugin extends BasePlugin {
@@ -17893,6 +17940,7 @@
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.menuSystem) {
                     installEasyUsabilityMenuHooks(this.binder.menuSystem);
                     patchAirframeFuelRemMenuPresets(this.binder.menuSystem);
+                    installPfdReversionaryEis(this.binder);
                     if (typeof onFailureEngineMenuSystemInitialized === 'function') {
                         onFailureEngineMenuSystemInitialized(this.binder.menuSystem);
                     }
