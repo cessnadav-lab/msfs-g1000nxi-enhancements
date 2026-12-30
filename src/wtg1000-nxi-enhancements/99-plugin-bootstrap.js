@@ -62,6 +62,11 @@
                 applyBaronG58TwinDials();
                 ensureBonanzaG36EisLeanAndSystemPages();
                 applyBonanzaG36EisFixes();
+                installTawsDontSinkTakeoffOnly();
+                setOneShotVoiceAlertBus(this.binder && this.binder.bus);
+                installOneShotVoiceAlertFix();
+                installLeanAssistPeakFix();
+                applyBaronTwinCylinderLayout();
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {

@@ -17122,6 +17122,247 @@
         };
     } catch (e) {}
 
+    // =========================================================================
+    // 13. TAWS "DON'T SINK": departure only (all G1000 aircraft)
+    // =========================================================================
+    // The Negative Climb Rate alert ("TERRAIN" / "DON'T SINK") is not WT code: it is a
+    // <VoicesAlerts> entry in the aircraft's panel.xml (Asobo's stock G1000 panels, e.g. the G36),
+    // evaluated by WT's XMLWarningFactory with Asobo's XML logic elements. Its condition is:
+    //   DistanceFromOrigin < 2 NM  AND  HeadingChangeFromDeparture < 110 deg  AND
+    //   (sink rate over a height table  OR  altitude lost since the highest point since takeoff,
+    //    at 50-700 ft AGL).
+    // The altitude-loss branch measures from the highest altitude since leaving the ground, so on
+    // any approach back to the departure airport within 110 deg of the departure heading it is true
+    // all the way from 700 ft to 50 ft: a continuous false alert on a stabilized approach.
+    // Garmin's NCR (G1000 NXi pilot's guide, TAWS-B) protects the climb after takeoff only. So the
+    // departure phase ends, until the next time on the ground, once the aircraft has climbed above
+    // 700 ft AGL or gone more than 2 NM from the origin; it never starts after an in-air start. After
+    // that, DistanceFromOrigin reports "far" (it is only used by this alert), which turns the alert
+    // off. During the climb-out the stock logic is unchanged.
+    let tawsDontSinkPatched = false;
+    const WTE_NCR_MAX_AGL_FT = 700;
+    const WTE_NCR_MAX_DIST_NM = 2;
+    const WTE_NCR_FAR_NM = 9999;
+
+    /** Departure-phase state machine. Pure (testable): returns the new state. */
+    function wteNcrPhaseStep(state, onGround, aglFt, distNm) {
+        const s = state || { sawGround: false, done: false };
+        if (onGround) return { sawGround: true, done: false };
+        if (s.done) return s;
+        if (!s.sawGround || aglFt > WTE_NCR_MAX_AGL_FT || distNm > WTE_NCR_MAX_DIST_NM) {
+            return { sawGround: s.sawGround, done: true };
+        }
+        return s;
+    }
+
+    function installTawsDontSinkTakeoffOnly(explicitClass) {
+        try {
+            if (tawsDontSinkPatched && !explicitClass) return true;
+            const cls = explicitClass
+                || (typeof DistanceFromOriginXMLElement !== 'undefined' ? DistanceFromOriginXMLElement : null);
+            if (!cls || !cls.prototype || typeof cls.prototype.getValue !== 'function') return false;
+            const proto = cls.prototype;
+            if (proto.__wteNcrPatched) { tawsDontSinkPatched = true; return true; }
+            const origGetValue = proto.getValue;
+            proto.getValue = function (ctx) {
+                const v = origGetValue.apply(this, arguments);
+                try {
+                    const dist = Number(v);
+                    const onGround = !!SimVar.GetSimVarValue('SIM ON GROUND', 'bool');
+                    const agl = Number(SimVar.GetSimVarValue('PLANE ALT ABOVE GROUND', 'feet')) || 0;
+                    this.__wteNcrPhase = wteNcrPhaseStep(this.__wteNcrPhase, onGround, agl, isFinite(dist) ? dist : 0);
+                    if (this.__wteNcrPhase.done) return WTE_NCR_FAR_NM;
+                } catch (e) {}
+                return v;
+            };
+            proto.__wteNcrPatched = true;
+            tawsDontSinkPatched = true;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    try {
+        window.__WTG1000_TAWS_HELPER__ = {
+            wteNcrPhaseStep: wteNcrPhaseStep,
+            installTawsDontSinkTakeoffOnly: installTawsDontSinkTakeoffOnly,
+            isPatched: function () { return tawsDontSinkPatched; }
+        };
+    } catch (e) {}
+
+    // =========================================================================
+    // 15. One-shot voice alerts play once (all aircraft)
+    // =========================================================================
+    // panel.xml voice alerts marked <Once>True</Once> (e.g. the G36/G58 "TAWS system test OK"):
+    // WT's WarningManager.handleWarning starts the sound, then in the same call runs its "turn the
+    // one-shot off" path, which stops it at once, so it is never heard. The G1000 starts alert sounds
+    // as CONTINUOUS sounds (SoundServerController.startSound, a loop until stopped), so simply dropping
+    // the stop makes it loop forever. A non-continuous play request ('sound_server_play_sound') was
+    // not heard from the PFD in the sim. Fix: for one-shot alerts, ignore WT's start/stop pair and
+    // instead start the sound, then stop it WTE_ONCE_STOP_MS later; a stopped loop finishes its
+    // current pass, so it plays exactly once (verified in the sim from the PFD console). Without the
+    // event bus, do the same through WT's own start/stop callback. Other alerts are unchanged.
+    // WarningManager binds handleWarning per alert when it is constructed, so this is installed at
+    // script load and again in onInstalled (which also hands over the bus).
+    let voiceOncePatched = false;
+    let voiceOncePublisher = null;
+    const WTE_ONCE_STOP_MS = 200;
+
+    function setOneShotVoiceAlertBus(bus) {
+        try {
+            if (bus && typeof bus.getPublisher === 'function') voiceOncePublisher = bus.getPublisher();
+        } catch (e) {}
+    }
+
+    function wteOneShotSoundCb(cb) {
+        return function (warning, active) {
+            if (!(warning && warning.once && warning.soundId)) return cb.apply(this, arguments);
+            if (!active) return;                                    // its own immediate stop: ignore
+            const pub = voiceOncePublisher, id = warning.soundId, self = this;
+            if (pub) {
+                try {
+                    pub.pub('sound_server_start_sound', id, true, false);
+                    if (typeof setTimeout === 'function') setTimeout(function () { try { pub.pub('sound_server_stop', id, true, false); } catch (e) {} }, WTE_ONCE_STOP_MS);
+                    return;
+                } catch (e) {}
+            }
+            cb.call(self, warning, true);                           // no bus: WT's start, then its stop
+            if (typeof setTimeout === 'function') setTimeout(function () { try { cb.call(self, warning, false); } catch (e) {} }, WTE_ONCE_STOP_MS);
+        };
+    }
+
+    function installOneShotVoiceAlertFix(explicitClass) {
+        try {
+            const cls = explicitClass || (sdk && sdk.WarningManager);
+            if (!cls || !cls.prototype || typeof cls.prototype.handleWarning !== 'function') return false;
+            const proto = cls.prototype;
+            if (proto.__wteOncePatched) { voiceOncePatched = true; return true; }
+            const orig = proto.handleWarning;
+            proto.handleWarning = function () {
+                if (!this.__wteOnceCb && typeof this.soundCb === 'function') {
+                    this.soundCb = wteOneShotSoundCb(this.soundCb);
+                    this.__wteOnceCb = true;
+                }
+                return orig.apply(this, arguments);
+            };
+            proto.__wteOncePatched = true;
+            voiceOncePatched = true;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    installOneShotVoiceAlertFix();
+
+    try {
+        window.__WTG1000_VOICE_ONCE__ = {
+            install: installOneShotVoiceAlertFix,
+            setBus: setOneShotVoiceAlertBus,
+            isPatched: function () { return voiceOncePatched; }
+        };
+    } catch (e) {}
+
+    // =========================================================================
+    // 16. Lean assist ΔPEAK (all aircraft) and Baron twin cylinder gauge layout
+    // =========================================================================
+    // (a) WT's CylinderSet.updateValue latches the EGT peak the first time a reading is lower than
+    // the one before it, and never moves it again. Any momentary dip (a throttle or mixture change
+    // settling, a 1-degree wobble) locks in a false peak, and the engine then reads a POSITIVE ΔPEAK
+    // as it keeps warming (seen on the Baron: +181 on one engine, -53 on the other at the same
+    // settings). Fix: track the running maximum since lean assist was turned on; declare the peak
+    // once EGT has fallen WTE_LEAN_PEAK_DROP_F below that maximum; if EGT later rises above the
+    // peak, the peak moves up with it, so ΔPEAK is never positive. WT's own code then shows
+    // value - peak as before (we feed it the peak and keep it from latching on its own).
+    // (b) Baron G58 only: WT's twin cylinder gauge has a fixed 150 px height, but its contents
+    // (ΔPEAK title and values, 80 px columns, title and values) need ~160 px, so the EGT values spill
+    // under the CHT gauge, and the CHT gauge reserves ~40 px for a ΔPEAK block it never shows.
+    // Let the containers size to their content and drop the CHT gauge's empty ΔPEAK block.
+    const WTE_LEAN_PEAK_DROP_F = 5;
+    let leanPeakPatched = false;
+
+    function wteLeanPeakStep(state, value) {
+        const s = state ? { max: state.max, peak: state.peak } : { max: value, peak: 0 };
+        if (value > s.max) s.max = value;
+        if (!s.peak) {
+            if (s.max - value >= WTE_LEAN_PEAK_DROP_F) s.peak = s.max;
+        } else if (value > s.peak) {
+            s.peak = value;
+        }
+        return s;
+    }
+
+    function installLeanAssistPeakFix(explicitClass) {
+        try {
+            const mod = window.g1000nximfd || window.g1000nxipfd;
+            const cls = explicitClass || (mod && mod.CylinderSet);
+            if (!cls || !cls.prototype || typeof cls.prototype.updateValue !== 'function') return false;
+            const proto = cls.prototype;
+            if (proto.__wteLeanPeakPatched) { leanPeakPatched = true; return true; }
+            const orig = proto.updateValue;
+            proto.updateValue = function (value) {
+                try {
+                    const style = this.props && this.props.style;
+                    if (this.leanAssist && style && style.peakTemps && typeof value === 'number' && isFinite(value)) {
+                        this.__wteLeanPeak = wteLeanPeakStep(this.__wteLeanPeak, value);
+                        this.leaningPriorTemp = value;                 // WT's latch never fires
+                        this.leaningPeak = this.__wteLeanPeak.peak || 0;
+                    } else {
+                        this.__wteLeanPeak = null;                     // lean assist off: start over next time
+                    }
+                } catch (e) {}
+                return orig.apply(this, arguments);
+            };
+            proto.__wteLeanPeakPatched = true;
+            leanPeakPatched = true;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function wteFixTwinCylinderContainer(el) {
+        if (!el || el.__wteTwinCylFixed) return false;
+        el.style.height = 'auto';
+        const titles = el.querySelectorAll ? el.querySelectorAll('.twin-temp-title') : [];
+        const last = titles.length ? titles[titles.length - 1] : null;
+        const isCht = !!(last && /\bCHT\b/i.test(String(last.textContent || '')));
+        if (isCht && el.firstElementChild) el.firstElementChild.style.display = 'none';
+        el.__wteTwinCylFixed = true;
+        return true;
+    }
+
+    let baronTwinCylTimer = null;
+    function applyBaronTwinCylinderLayout() {
+        try {
+            if (typeof document === 'undefined' || !isBaronG58Airframe()) return false;
+            const run = function () {
+                try {
+                    const els = document.querySelectorAll('.chtegt-container');
+                    for (let i = 0; i < els.length; i++) wteFixTwinCylinderContainer(els[i]);
+                } catch (e) {}
+            };
+            run();
+            if (!baronTwinCylTimer && typeof setInterval === 'function') baronTwinCylTimer = setInterval(run, 2000);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    installLeanAssistPeakFix();
+
+    try {
+        window.__WTG1000_LEAN_PEAK__ = {
+            step: wteLeanPeakStep,
+            install: installLeanAssistPeakFix,
+            fixContainer: wteFixTwinCylinderContainer,
+            dropF: WTE_LEAN_PEAK_DROP_F,
+            isPatched: function () { return leanPeakPatched; }
+        };
+    } catch (e) {}
+
     let hasInstalledPluginInstance = false;
 
     class WTG1000NxiEnhancementsPlugin extends BasePlugin {
@@ -17186,6 +17427,11 @@
                 applyBaronG58TwinDials();
                 ensureBonanzaG36EisLeanAndSystemPages();
                 applyBonanzaG36EisFixes();
+                installTawsDontSinkTakeoffOnly();
+                setOneShotVoiceAlertBus(this.binder && this.binder.bus);
+                installOneShotVoiceAlertFix();
+                installLeanAssistPeakFix();
+                applyBaronTwinCylinderLayout();
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {

@@ -358,6 +358,84 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
   assert.deepEqual(fuelEvents.map(e => e.d.amount), [136, 194]);
 });
 
+test('one_shot_voice_alerts', () => {
+  // one-shot voice alert: the immediate stop is dropped
+  const v = sandbox.__WTG1000_VOICE_ONCE__;
+  class WM {
+    constructor(warnings, soundCb) { this.warnings = warnings; this.soundCb = soundCb; }
+    handleWarning(i, active) { const w = this.warnings[i]; if (active) { this.soundCb(w, true); if (w.once) this.handleWarning(i, 0); } else { this.soundCb(w, false); } }
+  }
+  assert.equal(v.install(WM), true);
+  const calls = [];
+  const m = new WM([{ soundId: 'aural_taws_system_test_ok', once: true }, { soundId: 'aural_pull_up', once: false }], (w, a) => calls.push(w.soundId + ':' + a));
+  const pubs = [];
+  v.setBus({ getPublisher: () => ({ pub: (topic, id) => pubs.push(topic + ':' + id) }) });
+  const timers = []; const realST = sandbox.setTimeout; sandbox.setTimeout = (fn, ms) => { timers.push([fn, ms]); return 0; };
+  try { m.handleWarning(0, 1); m.handleWarning(1, 1); m.handleWarning(1, 0); } finally { sandbox.setTimeout = realST; }
+  assert.equal(timers.length, 1, 'one stop scheduled');
+  assert.ok(timers[0][1] <= 500, 'stopped quickly (finishes its current pass)');
+  timers[0][0]();
+  assert.equal(pubs.slice(-1)[0], 'sound_server_stop:aural_taws_system_test_ok', 'then stopped');
+  pubs.pop();
+  assert.equal(pubs.join(), 'sound_server_start_sound:aural_taws_system_test_ok', 'one-shot started (stop follows shortly)');
+  assert.equal(calls.join(), 'aural_pull_up:true,aural_pull_up:false', 'one-shot never started as a loop; others unchanged');
+  assert.equal(v.install(WM), true, 'idempotent');
+});
+
+test('lean_assist_peak_never_positive', () => {
+  const L = sandbox.__WTG1000_LEAN_PEAK__;
+  assert.ok(L, '__WTG1000_LEAN_PEAK__ must be exposed');
+  const run = (vals) => { let s = null; const out = []; for (const v of vals) { s = L.step(s, v); out.push(s.peak ? v - s.peak : 0); } return out; };
+  // Leaning from rich: EGT rises, a 3-degree wobble, keeps rising to 1325, then falls past peak.
+  const d = run([1200, 1240, 1237, 1270, 1300, 1325, 1324, 1322, 1318, 1305, 1290]);
+  assert.ok(d.every(x => x <= 0), 'delta never positive: ' + d.join(','));
+  assert.equal(d[d.length - 1], 1290 - 1325, 'delta from the true peak');
+  assert.equal(d[2], 0, 'a small wobble does not latch a peak');
+  // A false early peak (big dip) is corrected when EGT climbs past it.
+  const e = run([1100, 1040, 1150, 1225]);
+  assert.ok(e.every(x => x <= 0), 'false peak moves up: ' + e.join(','));
+  assert.equal(e[3], 0);
+  // Patch wraps updateValue and feeds WT the peak; WT's own latch never fires.
+  class FakeSet { constructor() { this.leanAssist = true; this.props = { style: { peakTemps: true }, peakDeltaSubject: { set: (v) => { this.delta = v; } } }; this.leaningPeak = 0; this.leaningPriorTemp = 0; }
+    updateValue(value) { if (this.leanAssist && this.props.style.peakTemps) { if (this.leaningPeak == 0) { if (this.leaningPriorTemp > value) this.leaningPeak = this.leaningPriorTemp; else this.leaningPriorTemp = value; } else this.props.peakDeltaSubject.set(value - this.leaningPeak); } } }
+  assert.equal(L.install(FakeSet), true);
+  const f = new FakeSet();
+  for (const v of [1100, 1040, 1150, 1225, 1230, 1210]) f.updateValue(v);
+  assert.equal(f.delta, -20, 'WT shows value - running peak');
+});
+
+test('taws_dont_sink_departure_only', () => {
+  const t = sandbox.__WTG1000_TAWS_HELPER__;
+  assert.ok(t, '__WTG1000_TAWS_HELPER__ must be exposed');
+  // Phase state machine
+  let s = t.wteNcrPhaseStep(undefined, true, 0, 0);
+  assert.deepEqual([s.sawGround, s.done], [true, false], 'on ground: armed');
+  s = t.wteNcrPhaseStep(s, false, 400, 0.8);
+  assert.equal(s.done, false, 'climb-out below 700 ft within 2 NM: stock alert active');
+  s = t.wteNcrPhaseStep(s, false, 750, 1.5);
+  assert.equal(s.done, true, 'above 700 ft AGL: departure over');
+  s = t.wteNcrPhaseStep(s, false, 400, 1.0);
+  assert.equal(s.done, true, 'back low near the origin (approach): still over');
+  s = t.wteNcrPhaseStep(s, true, 0, 0);
+  assert.equal(s.done, false, 'landing re-arms for the next takeoff');
+  assert.equal(t.wteNcrPhaseStep({ sawGround: true, done: false }, false, 500, 2.5).done, true, 'beyond 2 NM: over');
+  assert.equal(t.wteNcrPhaseStep(undefined, false, 400, 0.5).done, true, 'in-air start: never a departure');
+  // Prototype patch on a stand-in for Asobo's DistanceFromOriginXMLElement
+  class FakeDist { getValue() { return 1.2; } }
+  assert.equal(t.installTawsDontSinkTakeoffOnly(FakeDist), true);
+  const el = new FakeDist();
+  simvars['SIM ON GROUND'] = 1; simvars['PLANE ALT ABOVE GROUND'] = 0;
+  assert.equal(el.getValue(), 1.2);
+  simvars['SIM ON GROUND'] = 0; simvars['PLANE ALT ABOVE GROUND'] = 300;
+  assert.equal(el.getValue(), 1.2, 'climb-out: real distance (alert can fire)');
+  simvars['PLANE ALT ABOVE GROUND'] = 1200;
+  assert.ok(el.getValue() > 2, 'after 700 ft: reported far, alert off');
+  simvars['PLANE ALT ABOVE GROUND'] = 300;
+  assert.ok(el.getValue() > 2, 'on final at 300 ft: alert stays off');
+  assert.equal(t.installTawsDontSinkTakeoffOnly(FakeDist), true, 'idempotent');
+  simvars['SIM ON GROUND'] = 0; simvars['PLANE ALT ABOVE GROUND'] = 0;
+});
+
 test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   const h = sandbox.__WTG1000_G36_HELPER__;
   assert.ok(h, '__WTG1000_G36_HELPER__ must be exposed');
