@@ -426,7 +426,7 @@ test('cas_g36_g58_check_gear_removed_fuel_imbal_added', () => {
   simvars['FUEL LEFT QUANTITY'] = 0; simvars['FUEL RIGHT QUANTITY'] = 0;
 });
 
-test('gear_horn_rule_and_one_shot_voice_alerts', () => {
+test('gear_horn_rule', () => {
   const c = sandbox.__WTG1000_CAS_HELPER__;
   const H = (o) => c.wteGearHornActive(Object.assign({ onGround: false, handleDown: false, gear: [0, 0, 0], throttles: [50, 50], flapsIndex: 0 }, o), c.gearAlert.g58);
   const H36 = (o) => c.wteGearHornActive(Object.assign({ onGround: false, handleDown: false, gear: [0, 0, 0], throttles: [5], maps: [20], flapsIndex: 0 }, o), c.gearAlert.g36);
@@ -453,6 +453,9 @@ test('gear_horn_rule_and_one_shot_voice_alerts', () => {
   assert.equal(c.wteApplyGearHornToList(empty, 'g36', W, 3), 'added');
   assert.equal(empty[0].soundId, 'aural_landing_gear');
   assert.equal(c.wteApplyGearHornToList([], null, W, 3), '', 'other aircraft untouched');
+});
+
+test('one_shot_voice_alerts', () => {
   // one-shot voice alert: the immediate stop is dropped
   const v = sandbox.__WTG1000_VOICE_ONCE__;
   class WM {
@@ -646,37 +649,6 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(fuel.configuration.graduationLength, 37 / 8);
   assert.equal(fuel.__wteFuelQty, true);
   assert.equal(typeof fuel.__wteDecorate, 'function');
-
-  // G36 / G58 display power: PFD from its own circuit, MFD from the avionics master; panel.xml rule wins
-  {
-    const dp = sandbox.__WTG1000_DISPLAY_POWER__;
-    assert.ok(dp, '__WTG1000_DISPLAY_POWER__ must be exposed');
-    const set = (pfd, mfd, av, fallback) => {
-      simvars["CIRCUIT ON:'PFD'_n"] = pfd; simvars["CIRCUIT ON:'MFD'_n"] = mfd;
-      simvars["CIRCUIT ON:'Avionics'_n"] = av; simvars['CIRCUIT AVIONICS ON'] = fallback;
-    };
-    const pfdEl = {}, mfdEl = {};
-    assert.equal(dp.apply(pfdEl, 'pfd'), true);
-    assert.equal(dp.apply(mfdEl, 'mfd'), true);
-    set(1, 1, 0, 0);                                   // batteries on, avionics master off
-    assert.equal(pfdEl.electricalLogic.getValue(), 1, 'PFD on with the battery');
-    assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD off without the avionics master');
-    set(1, 1, 1, 0);                                   // Baron: "Avionics" circuit live with the battery alone
-    assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD follows the avionics master, not the Avionics circuit');
-    set(1, 1, 1, 1);                                   // avionics master on
-    assert.equal(mfdEl.electricalLogic.getValue(), 1, 'MFD on with the avionics master');
-    set(0, 1, 1, 1);                                   // PFD circuit lost (breaker/bus)
-    assert.equal(pfdEl.electricalLogic.getValue(), 0, 'PFD follows its own circuit');
-    set(0, 0, 0, 1);                                   // aircraft without these circuit names
-    assert.equal(pfdEl.electricalLogic.getValue(), 1, 'unknown names: stock fallback');
-    assert.equal(mfdEl.electricalLogic.getValue(), 1, 'unknown names: stock fallback (MFD)');
-    set(0, 0, 0, 0);
-    assert.equal(pfdEl.electricalLogic.getValue(), 0, 'all off');
-    const keep = { getValue: () => 1 }, panelEl = { electricalLogic: keep };
-    assert.equal(dp.apply(panelEl, 'pfd'), false, 'panel.xml rule present: untouched');
-    assert.equal(panelEl.electricalLogic, keep);
-    assert.equal(dp.apply(pfdEl, 'pfd'), true, 're-apply is idempotent');
-  }
 
   // MSFS 2020 G36: FFLOW gauge has an empty title (a stock text row above shows the number) -> no second readout
   const ff2020 = { airframeOptions: { gaugeConfig: { enginePage: [
@@ -1233,6 +1205,37 @@ test('out_of_range_loc_no_centered_needle_no_stale_ident_or_gs', () => {
   } finally {
     sandbox.document.querySelector = origQs;
   }
+});
+
+test('g36_g58_display_power', () => {
+  // G36 / G58 display power: PFD from its own circuit, MFD from the avionics master; panel.xml rule wins
+  const dp = sandbox.__WTG1000_DISPLAY_POWER__;
+  assert.ok(dp, '__WTG1000_DISPLAY_POWER__ must be exposed');
+  const set = (pfd, mfd, av, fallback) => {
+    simvars["CIRCUIT ON:'PFD'_n"] = pfd; simvars["CIRCUIT ON:'MFD'_n"] = mfd;
+    simvars["CIRCUIT ON:'Avionics'_n"] = av; simvars['CIRCUIT AVIONICS ON'] = fallback;
+  };
+  const pfdEl = {}, mfdEl = {};
+  assert.equal(dp.apply(pfdEl, 'pfd'), true);
+  assert.equal(dp.apply(mfdEl, 'mfd'), true);
+  set(1, 1, 0, 0);                                   // batteries on, avionics master off
+  assert.equal(pfdEl.electricalLogic.getValue(), 1, 'PFD on with the battery');
+  assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD off without the avionics master');
+  set(1, 1, 1, 0);                                   // Baron: "Avionics" circuit live with the battery alone
+  assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD follows the avionics master, not the Avionics circuit');
+  set(1, 1, 1, 1);                                   // avionics master on
+  assert.equal(mfdEl.electricalLogic.getValue(), 1, 'MFD on with the avionics master');
+  set(0, 1, 1, 1);                                   // PFD circuit lost (breaker/bus)
+  assert.equal(pfdEl.electricalLogic.getValue(), 0, 'PFD follows its own circuit');
+  set(0, 0, 0, 1);                                   // aircraft without these circuit names
+  assert.equal(pfdEl.electricalLogic.getValue(), 1, 'unknown names: stock fallback');
+  assert.equal(mfdEl.electricalLogic.getValue(), 1, 'unknown names: stock fallback (MFD)');
+  set(0, 0, 0, 0);
+  assert.equal(pfdEl.electricalLogic.getValue(), 0, 'all off');
+  const keep = { getValue: () => 1 }, panelEl = { electricalLogic: keep };
+  assert.equal(dp.apply(panelEl, 'pfd'), false, 'panel.xml rule present: untouched');
+  assert.equal(panelEl.electricalLogic, keep);
+  assert.equal(dp.apply(pfdEl, 'pfd'), true, 're-apply is idempotent');
 });
 
 test('pfd_reversionary_lean_and_system_pages', () => {
