@@ -456,6 +456,7 @@
             patchBaronG58FuelRemMenuPresets: patchAirframeFuelRemMenuPresets,
             isBaronG58Patched: function () { return baronG58EisPatched; },
             wteBuildTwinDial: typeof wteBuildTwinDial === 'function' ? wteBuildTwinDial : null,
+            wteApplyBaronEisTitle: typeof wteApplyBaronEisTitle === 'function' ? wteApplyBaronEisTitle : null,
             isCarenadoCT182TAirframe: isCarenadoCT182TAirframe,
             applyCarenadoCT182TVSpeedDefaults: applyCarenadoCT182TVSpeedDefaults,
             buildCarenadoCT182TEisReplacementXml: buildCarenadoCT182TEisReplacementXml,

@@ -15143,7 +15143,8 @@
             '  <Rows>13</Rows>',
             '  <Columns>6</Columns>',
             '  <Minimum>200</Minimum>',
-            '  <Maximum>500</Maximum>',
+            // WT draws the CHT redline at the top of the scale: Maximum = the IO-550 limit, 460 F.
+            '  <Maximum>460</Maximum>',
             '  <TempOrder>1,4,2,5,3,6</TempOrder>',
             '  <Value><Simvar name="ENG CYLINDER HEAD TEMPERATURE:1" unit="farenheit"/></Value>',
             '  <Value2><Simvar name="ENG CYLINDER HEAD TEMPERATURE:2" unit="farenheit"/></Value2>',
@@ -15152,38 +15153,37 @@
             '</LeanPage>'
         ].join('\n');
 
-        const totalFfExpr = '<Add><Simvar name="ENG FUEL FLOW GPH:1" unit="gallons per hour"/><Simvar name="ENG FUEL FLOW GPH:2" unit="gallons per hour"/></Add>';
         const galRemExpr = '<Simvar name="L:WT1000_Fuel_GalRemaining" unit="gallon"/>';
-        const fuelValidCond = '<And><Greater>' + totalFfExpr + '<Constant>0.2</Constant></Greater><Greater>' + galRemExpr + '<Constant>0</Constant></Greater></And>';
         const sysXml = [
             '<SystemPage>',
             manGaugeXml,
             rpmGaugeXml,
+            // Layout per the Garmin G58 NXi System page (Figure 3-3): L/R columns under each heading.
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-------</Left><Center>System</Center><Right>-------</Right></Text>',
-            '<Text><Left><ToFixed precision="0"><Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/></ToFixed></Left><Center>OIL \u00B0C</Center><Right><ToFixed precision="0"><Simvar name="GENERAL ENG OIL TEMPERATURE:2" unit="celsius"/></ToFixed></Right></Text>',
-            '<Text><Left><ToFixed precision="0"><Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/></ToFixed></Left><Center>OIL PSI</Center><Right><ToFixed precision="0"><Simvar name="GENERAL ENG OIL PRESSURE:2" unit="psi"/></ToFixed></Right></Text>',
-            '<Text><Left><ToFixed precision="1"><Simvar name="FUEL LEFT QUANTITY" unit="gallons"/></ToFixed></Left><Center>FUEL GAL</Center><Right><ToFixed precision="1"><Simvar name="FUEL RIGHT QUANTITY" unit="gallons"/></ToFixed></Right></Text>',
-            '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Fuel Calc</Center><Right>-----</Right></Text>',
-            '<Text><Left>FFlow GPH</Left><Right><ToFixed precision="1">' + totalFfExpr + '</ToFixed></Right></Text>',
-            '<Text><Left>Gal Rem</Left><Right><ToFixed precision="1">' + galRemExpr + '</ToFixed></Right></Text>',
-            '<Text><Left>Gal Used</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/></ToFixed></Right></Text>',
-            '<Text><Left>Endur</Left><Right><If><Condition>' + fuelValidCond + '</Condition><Then><Add><ToFixed precision="1"><Divide>' + galRemExpr + totalFfExpr + '</Divide></ToFixed><Constant>h</Constant></Add></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
-            '<Text><Left>Range NM</Left><Right><If><Condition>' + fuelValidCond + '</Condition><Then><ToFixed precision="0"><Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + galRemExpr + totalFfExpr + '</Divide></Multiply></ToFixed></Then><Else><Constant>---</Constant></Else></If></Right></Text>',
+            '<Text><Left>L</Left><Center>Oil</Center><Right>R</Right></Text>',
+            '<Text><Left><ToFixed precision="0"><Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/></ToFixed></Left><Center>\u00B0C</Center><Right><ToFixed precision="0"><Simvar name="GENERAL ENG OIL TEMPERATURE:2" unit="celsius"/></ToFixed></Right></Text>',
+            '<Text><Center>PSI</Center></Text>',
+            '<Text><Left><ToFixed precision="1"><Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/></ToFixed></Left><Right><ToFixed precision="1"><Simvar name="GENERAL ENG OIL PRESSURE:2" unit="psi"/></ToFixed></Right></Text>',
+            '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Fuel CALC</Center><Right>-----</Right></Text>',
+            '<Text><Left>GAL REM</Left><Right><ToFixed precision="1">' + galRemExpr + '</ToFixed></Right></Text>',
+            '<Text><Left>GAL Used</Left><Right><ToFixed precision="1"><Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/></ToFixed></Right></Text>',
             '<Text><Style><Margins><Top>6</Top></Margins></Style><Left>-----</Left><Center>Electrical</Center><Right>-----</Right></Text>',
-            '<Text><Left><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:1" unit="amps"/></ToFixed></Left><Center>ALT LOAD</Center><Right><ToFixed precision="0"><Simvar name="ELECTRICAL BUS AMPS:2" unit="amps"/></ToFixed></Right></Text>',
-            '<Text><Left><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:1" unit="volts"/></ToFixed></Left><Center>VOLTS</Center><Right><ToFixed precision="1"><Simvar name="ELECTRICAL BATTERY VOLTAGE:2" unit="volts"/></ToFixed></Right></Text>',
+            '<Text><Left>L</Left><Center>ALT Load %</Center><Right>R</Right></Text>',
+            '<Text><Left><ToFixed precision="0"><Simvar name="ELECTRICAL GENERATOR AMPS:1" unit="amps"/></ToFixed></Left><Right><ToFixed precision="0"><Simvar name="ELECTRICAL GENERATOR AMPS:2" unit="amps"/></ToFixed></Right></Text>',
+            '<Text><Left>L</Left><Center>Bus Volts</Center><Right>R</Right></Text>',
+            '<Text><Left><ToFixed precision="1"><Simvar name="ELECTRICAL BUS VOLTAGE:2" unit="volts"/></ToFixed></Left><Right><ToFixed precision="1"><Simvar name="ELECTRICAL BUS VOLTAGE:3" unit="volts"/></ToFixed></Right></Text>',
             '</SystemPage>'
         ].join('\n');
 
         return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';
     }
 
+    // Both displays: the PFD shows the same EIS and softkeys in reversionary mode.
     function ensureBaronG58EisLeanAndSystemPages(explicitInst) {
         try {
-            if (!isMfdContext && !explicitInst) return false;
             if (!isBaronG58Airframe()) return false;
             const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
-                ? document.querySelector('wtg1000-mfd')
+                ? (document.querySelector('wtg1000-mfd') || document.querySelector('wtg1000-pfd'))
                 : null);
             if (!inst || !inst.airframeOptions || !inst.airframeOptions.gaugeConfig || !inst.gaugeFactory) {
                 return false;
@@ -15244,8 +15244,65 @@
     const WTE_CUSTOM_GAUGE_RENDERERS = {};
     const WTE_TWIN_DIAL_IDS = { Piston_ManifoldGauge: 'man', Piston_RPMGauge: 'rpm' };
     // Other Garmin G58 EIS details the sim's config gets wrong (applied alongside the twin dials).
-    // Titles: Garmin labels oil pressure "OIL PRES".
-    const WTE_BARON_EIS_TITLES = { Piston_OilPressGauge: 'OIL PRES' };
+    // Titles as printed in the Garmin G58 NXi manual (Figure 3-2), by stock ID, else by title text.
+    const WTE_BARON_EIS_TITLES = { Piston_OilPressGauge: 'Oil PRES' };
+    const WTE_BARON_EIS_TITLE_TEXT = [
+        { re: /^OIL PRES/, title: 'Oil PRES' },
+        { re: /^OIL TEMP/, title: 'Oil TEMP' },
+        { re: /^ALT LOAD/, title: 'ALT Load' },
+        { re: /^FUEL QTY/, title: 'Fuel QTY GAL', clearUnit: true }
+    ];
+    // ALT Load (NXi Figure 3-2): green to 100 %, yellow 100-110 %; the bar ends at 110.
+    const WTE_BARON_ALTLOAD = {
+        min: 0, max: 110,
+        zones: [{ color: 'green', begin: 0, end: 100 }, { color: 'yellow', begin: 100, end: 110 }]
+    };
+    // ALT Load = each alternator's own output as % of its rating. The stock gauge reads ELECTRICAL BUS
+    // AMPS:1/2, which are bus loads (bus 1 is a main bus that barely moves; the alternator buses are 2
+    // and 3, and an off alternator's bus still reads its own ~13 A load fed from the other side).
+    // v2 electrical: ELECTRICAL GENERATOR AMPS:n is the alternator's output (GENALT simvars read 0).
+    // Textron G58 S&D 9.3: two 100-amp alternators, so amps = percent.
+    const WTE_BARON_ALT_RATED_AMPS = 100;
+    const WTE_BARON_ALT_GEN_INDEX = [1, 2];         // L, R
+    const WTE_BARON_BUS_VOLT_INDEX = [2, 3];        // L, R alternator buses (probe: follow the ALT switches)
+    // Display lag (seconds) on the ALT Load pointers: the sim's electrical solver steps instantly when an
+    // alternator switches. Same first-order filter as the G36 (wteSmoothedLogic), faster: ~95 % in 1.2 s.
+    const WTE_BARON_ALTLOAD_TAU = 0.4;
+
+    function wteBaronAltLoadLogic(genIndex) {
+        const logic = {
+            getValue: function () {
+                try {
+                    const a = Number(SimVar.GetSimVarValue('ELECTRICAL GENERATOR AMPS:' + genIndex, 'amps')) || 0;
+                    return Math.max(0, a) * 100 / WTE_BARON_ALT_RATED_AMPS;
+                } catch (e) { return 0; }
+            },
+            getValueAsNumber: function () { return logic.getValue(); },
+            getValueAsString: function () { return String(logic.getValue()); }
+        };
+        return logic;
+    }
+
+    /** Sets a stock Engine-page gauge's title to the Garmin text; ALT Load also gets its 0-110 scale. */
+    function wteApplyBaronEisTitle(cfg) {
+        if (!cfg || typeof cfg.title !== 'string') return;
+        if (typeof WTE_BARON_EIS_TITLES[cfg.id] === 'string') { cfg.title = WTE_BARON_EIS_TITLES[cfg.id]; return; }
+        const text = cfg.title.toUpperCase().replace(/\s+/g, ' ').trim();
+        for (let i = 0; i < WTE_BARON_EIS_TITLE_TEXT.length; i++) {
+            const m = WTE_BARON_EIS_TITLE_TEXT[i];
+            if (!m.re.test(text)) continue;
+            cfg.title = m.title;
+            if (m.clearUnit) cfg.unit = '';
+            if (m.title === 'ALT Load') {
+                cfg.value1 = wteSmoothedLogic(wteBaronAltLoadLogic(WTE_BARON_ALT_GEN_INDEX[0]), WTE_BARON_ALTLOAD_TAU);
+                cfg.value2 = wteSmoothedLogic(wteBaronAltLoadLogic(WTE_BARON_ALT_GEN_INDEX[1]), WTE_BARON_ALTLOAD_TAU);
+                cfg.minimum = wteConstLogic(WTE_BARON_ALTLOAD.min);
+                cfg.maximum = wteConstLogic(WTE_BARON_ALTLOAD.max);
+                cfg.colorZones = WTE_BARON_ALTLOAD.zones.map(function (z) { return { color: z.color, begin: wteConstLogic(z.begin), end: wteConstLogic(z.end) }; });
+            }
+            return;
+        }
+    }
     // Fuel flow: Garmin shows "FFLOW" over "GPH", with a numeric readout (one decimal) for each engine.
     const WTE_FFLOW_NUMERIC_IDS = { Piston_FuelFlow: true };
     // Fuel quantity: Garmin labels the scale "0" and ">75", clear of the L/R pointers.
@@ -15938,9 +15995,7 @@
                     for (let i = 0; i < page.length; i++) {
                         const g = page[i];
                         const cfg = g && g.configuration;
-                        if (cfg && typeof WTE_BARON_EIS_TITLES[cfg.id] === 'string' && typeof cfg.title === 'string') {
-                            cfg.title = WTE_BARON_EIS_TITLES[cfg.id];
-                        }
+                        if (cfg && p === 0) wteApplyBaronEisTitle(cfg);
                         if (cfg && WTE_FFLOW_NUMERIC_IDS[cfg.id]) {
                             try { wteApplyBaronFuelFlowScale(cfg); } catch (e) {}
                         }
@@ -16438,6 +16493,7 @@
             patchBaronG58FuelRemMenuPresets: patchAirframeFuelRemMenuPresets,
             isBaronG58Patched: function () { return baronG58EisPatched; },
             wteBuildTwinDial: typeof wteBuildTwinDial === 'function' ? wteBuildTwinDial : null,
+            wteApplyBaronEisTitle: typeof wteApplyBaronEisTitle === 'function' ? wteApplyBaronEisTitle : null,
             isCarenadoCT182TAirframe: isCarenadoCT182TAirframe,
             applyCarenadoCT182TVSpeedDefaults: applyCarenadoCT182TVSpeedDefaults,
             buildCarenadoCT182TEisReplacementXml: buildCarenadoCT182TEisReplacementXml,
@@ -16533,6 +16589,15 @@
     // on a 0-33 V scale: with that scale the band edges land exactly where the Garmin graphic draws
     // them (yellow from 10 V at 0.31 of the bar, green 0.73-0.91, yellow to the end). The stock gauge
     // is 0-24 V with bands at 5/12/20/24.
+    // ALT LOAD % (NXi manual Figure 3-2): green to 100 %, yellow 100-110 %; the bar ends at 110.
+    const WTE_G36_ALTLOAD = {
+        min: 0, max: 110,
+        zones: [
+            { color: 'green', begin: 0, end: 100 },
+            { color: 'yellow', begin: 100, end: 110 }
+        ]
+    };
+
     const WTE_G36_VOLTS = {
         min: 0, max: 33,
         zones: [
@@ -16592,13 +16657,52 @@
 
     // CHT pointer label. The real EIS shows the hottest cylinder's number; the sim models one CHT,
     // so this is fixed.
-    const WTE_G36_CHT_CYLINDER = '2';
+    const WTE_G36_CHT_CYLINDER = '1';
 
     // Stock G36 (MSFS 2024) panel.xml Engine-page gauge IDs.
     const WTE_G36_GAUGE_IDS = {
         MANIN_Gauge: 'man', Piston_RPMGauge: 'rpm', Piston_FFlowGauge: 'fflow', Piston_ChtGauge: 'cht',
-        Piston_OilPressGauge: 'oilp', Piston_VoltsGauge: 'volts', Piston_FuelGauge: 'fuel'
+        Piston_OilPressGauge: 'oilp', Piston_VoltsGauge: 'volts', Piston_FuelGauge: 'fuel',
+        Piston_AltLoad: 'altload', Piston_OilTempGauge: 'oiltemp'
     };
+
+    // Display smoothing (time constants, seconds) for the electrical bars. The sim's electrical
+    // solver switches a bus between sources instantly (alternator cut-in/out, ALT switch), so the
+    // pointers jumped. The Garmin EIS filters its readouts; ease each pointer toward the true value
+    // with a first-order lag on real elapsed time (~95 % of a step in 3 tau). Display-only: the
+    // simvars and alerts are unchanged.
+    const WTE_G36_SMOOTH_TAU = { altload: 0.8, volts: 0.5 };
+
+    /** Wraps a gauge value logic (getValueAsNumber) in a first-order lag with time constant tau. */
+    function wteSmoothedLogic(inner, tau) {
+        if (!inner || typeof inner.getValueAsNumber !== 'function' || inner.__wteSmoothed) return inner;
+        var y = NaN, t = 0;
+        var out = {
+            __wteSmoothed: true,
+            getValueAsNumber: function () {
+                var x = Number(inner.getValueAsNumber());
+                var now = Date.now();
+                if (!isFinite(x)) return x;
+                if (!isFinite(y)) { y = x; t = now; return y; }
+                var dt = (now - t) / 1000;
+                t = now;
+                if (!(dt > 0)) return y;
+                if (dt > 2) { y = x; return y; }          // paused / long gap: snap, don't crawl
+                y += (x - y) * (1 - Math.exp(-dt / tau));
+                if (Math.abs(x - y) < 0.01) y = x;
+                return y;
+            },
+            getValueAsString: function () { return String(out.getValueAsNumber()); }
+        };
+        return out;
+    }
+
+    function wteSmoothG36Values(cfg, tau) {
+        if (!cfg || !(tau > 0)) return;
+        if (cfg.value1) cfg.value1 = wteSmoothedLogic(cfg.value1, tau);
+        if (cfg.value2) cfg.value2 = wteSmoothedLogic(cfg.value2, tau);
+        if (cfg.value) cfg.value = wteSmoothedLogic(cfg.value, tau);
+    }
 
     /** Classifies a stock G36 gauge spec: by stock ID, else by title/unit text (and gauge type). */
     function wteG36GaugeRole(g) {
@@ -16613,7 +16717,9 @@
         if (/FFLOW|FUEL FLOW/.test(text)) return 'fflow';
         if (/\bCHT\b/.test(text)) return 'cht';
         if (/OIL PRES/.test(text)) return 'oilp';
+        if (/OIL TEMP/.test(text)) return 'oiltemp';
         if (/BUS VOLT|\bVOLTS\b/.test(text)) return 'volts';
+        if (/ALT LOAD/.test(text)) return 'altload';
         if (/FUEL QTY|FUEL QUANTITY/.test(text)) return 'fuel';
         return null;
     }
@@ -16901,18 +17007,39 @@
                 break;
             }
             case 'oilp': {
-                cfg.title = 'OIL PRES';
+                cfg.title = 'Oil PRES';
                 if (cfg.unit) cfg.unit = '';
                 break;
             }
+            case 'oiltemp': {
+                cfg.title = 'Oil Temp';
+                break;
+            }
             case 'volts': {
+                cfg.title = 'Bus Volts';
                 cfg.minimum = wteConstLogic(WTE_G36_VOLTS.min);
                 cfg.maximum = wteConstLogic(WTE_G36_VOLTS.max);
                 cfg.colorZones = wteConstZones(WTE_G36_VOLTS.zones);
+                wteSmoothG36Values(cfg, WTE_G36_SMOOTH_TAU.volts);
+                break;
+            }
+            case 'altload': {
+                cfg.title = 'ALT Load';
+                cfg.minimum = wteConstLogic(WTE_G36_ALTLOAD.min);
+                cfg.maximum = wteConstLogic(WTE_G36_ALTLOAD.max);
+                cfg.colorZones = wteConstZones(WTE_G36_ALTLOAD.zones);
+                wteSmoothG36Values(cfg, WTE_G36_SMOOTH_TAU.altload);
                 break;
             }
             case 'fuel': {
                 const f = WTE_G36_FUEL;
+                cfg.title = 'Fuel QTY GAL';
+                cfg.unit = '';                   // stock unit 'GAL' would print twice
+                // Garmin draws L above the bar and R below; the stock config has R as pointer 1 (top).
+                if (String(cfg.cursorText1).toUpperCase() === 'R' && String(cfg.cursorText2).toUpperCase() === 'L') {
+                    const v = cfg.value1; cfg.value1 = cfg.value2; cfg.value2 = v;
+                    cfg.cursorText1 = 'L'; cfg.cursorText2 = 'R';
+                }
                 cfg.minimum = wteConstLogic(f.min);
                 cfg.maximum = wteConstLogic(f.max);
                 cfg.graduationLength = (f.max - f.min) / 8;
@@ -16974,22 +17101,27 @@
             + '</LeanPage>';
         const rangeValid = '<And><Greater>' + ff + '<Constant>0.2</Constant></Greater><Greater>' + rem + '<Constant>0</Constant></Greater></And>';
         const sysXml = '<SystemPage>' + dials
-            + header('SYSTEM')
-            + row('OIL \u00B0C', fix(0, '<Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/>'))
-            + row('OIL PSI', fix(1, '<Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/>'))
-            + header('FUEL CALC')
+            + header('System')
+            + row('Oil \u00B0C', fix(0, '<Simvar name="GENERAL ENG OIL TEMPERATURE:1" unit="celsius"/>'))
+            + row('Oil PSI', fix(1, '<Simvar name="GENERAL ENG OIL PRESSURE:1" unit="psi"/>'))
+            + header('Fuel CALC')
             + row('FFLOW GPH', fix(1, ff))
             + row('GAL REM', fix(1, rem))
-            + row('GAL USED', fix(1, '<Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/>'))
+            + row('GAL Used', fix(1, '<Simvar name="L:WT1000_Fuel_GalBurned" unit="gallon"/>'))
             // ENDUR is H:MM; its value is replaced after parsing by wteG36EnduranceLogic.
             + '<Text id="wte_g36_endur"><Left>ENDUR</Left><Right><Constant>--:--</Constant></Right></Text>'
-            + row('RANGE NM', '<If><Condition>' + rangeValid + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
-            + header('ELECTRICAL')
-            // ALT LOAD in percent: alternator 1 is rated 100 A, alternator 2 (standby) 20 A.
-            + '<Text><Left>1</Left><Center>ALT LOAD %</Center><Right>2</Right></Text>'
-            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL GENALT BUS AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Multiply><Simvar name="ELECTRICAL GENALT BUS AMPS:2" unit="amps"/><Constant>5</Constant></Multiply>') + '</Right></Text>'
-            + '<Text><Left>1</Left><Center>BUS VOLTS</Center><Right>2</Right></Text>'
-            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL MAIN BUS VOLTAGE:1" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL MAIN BUS VOLTAGE:2" unit="volts"/>') + '</Right></Text>'
+            + row('Range NM', '<If><Condition>' + rangeValid + '</Condition><Then>' + fix(0, '<Multiply><Simvar name="GROUND VELOCITY" unit="knots"/><Divide>' + rem + ff + '</Divide></Multiply>') + '</Then><Else><Constant>---</Constant></Else></If>')
+            + header('Electrical')
+            // ALT LOAD in percent of rating. Current G36 (Textron S&D, June 2022): two 100 A
+            // alternators, so amps = percent. Read each alternator's own output (v2 electrical:
+            // ELECTRICAL GENERATOR AMPS, index 1/2); the bus-amps simvars include current fed
+            // across the bus tie, so "ALT 2" rose when ALT 2 was switched off.
+            + '<Text><Left>1</Left><Center>ALT Load %</Center><Right>2</Right></Text>'
+            + '<Text><Left>' + fix(0, '<Simvar name="ELECTRICAL GENERATOR AMPS:1" unit="amps"/>') + '</Left><Right>' + fix(0, '<Simvar name="ELECTRICAL GENERATOR AMPS:2" unit="amps"/>') + '</Right></Text>'
+            // BUS VOLTS: the left (2) and right (3) bus voltages. ELECTRICAL BATTERY VOLTAGE is
+            // the battery's internal voltage (it stays ~24.5 V with the alternators at 28 V).
+            + '<Text><Left>1</Left><Center>Bus Volts</Center><Right>2</Right></Text>'
+            + '<Text><Left>' + fix(1, '<Simvar name="ELECTRICAL BUS VOLTAGE:2" unit="volts"/>') + '</Left><Right>' + fix(1, '<Simvar name="ELECTRICAL BUS VOLTAGE:3" unit="volts"/>') + '</Right></Text>'
             + '</SystemPage>';
         return '<EngineDisplay>' + leanXml + sysXml + '</EngineDisplay>';
     }
@@ -17016,13 +17148,12 @@
         getValueAsNumber: function () { return 0; }
     };
 
-    /** MFD only (the reversionary PFD shows just the Engine page). Adds whichever page is missing. */
+    /** Adds whichever page is missing, on both displays (the PFD shows the same EIS in reversionary mode). */
     function ensureBonanzaG36EisLeanAndSystemPages(explicitInst) {
         try {
-            if (!isMfdContext && !explicitInst) return false;
             if (!isBonanzaG36Airframe()) return false;
             const inst = explicitInst || ((typeof document !== 'undefined' && typeof document.querySelector === 'function')
-                ? document.querySelector('wtg1000-mfd') : null);
+                ? (document.querySelector('wtg1000-mfd') || document.querySelector('wtg1000-pfd')) : null);
             if (!inst || !inst.airframeOptions || !inst.airframeOptions.gaugeConfig || !inst.gaugeFactory) return false;
             const gc = inst.airframeOptions.gaugeConfig;
             if (gc.leanPage && gc.systemPage) return false;
@@ -17122,6 +17253,54 @@
         };
     } catch (e) {}
 
+    // =========================================================================
+    // 18. PFD reversionary mode: EIS page and softkeys agree
+    // =========================================================================
+    // In reversionary mode the PFD has the same Engine / Lean / System pages and softkeys as the MFD.
+    // WT sends page selections to both displays, but each display has its own softkeys. So the PFD could
+    // come up on the page last used on the MFD (e.g. Lean) while its softkeys say Engine, or keep an engine
+    // softkey level after reversionary mode ends. On entering reversionary mode: Engine page (this display
+    // only) and root softkeys. On leaving: root softkeys, if an engine level was open.
+    const WTE_EIS_MENUS = ['engine-menu', 'lean-menu', 'system-menu', 'fuel-rem-menu'];
+    let pfdReversionaryEisInstalled = false;
+
+    /** Goes back to the root softkeys if an engine level is showing. Leaves any other level alone. */
+    function wteCloseEisSoftkeys(menuSystem) {
+        if (!menuSystem || typeof menuSystem.getMenu !== 'function') return false;
+        const current = menuSystem.currentMenu;
+        if (!current || !WTE_EIS_MENUS.some(function (name) { return menuSystem.getMenu(name) === current; })) return false;
+        menuSystem.clear();
+        menuSystem.pushMenu('root');
+        return true;
+    }
+
+    function installPfdReversionaryEis(binder, isPfd) {
+        try {
+            if (!(isPfd === undefined ? !!window.g1000nxipfd : isPfd) || pfdReversionaryEisInstalled) return false;
+            const reversionary = window.ScreenState && window.ScreenState.REVERSIONARY;
+            if (reversionary === undefined || !binder || !binder.bus || !binder.menuSystem) return false;
+            const pub = binder.bus.getPublisher();
+            let was = false;
+            binder.bus.getSubscriber().on('vc_screen_state').handle(function (state) {
+                try {
+                    const is = !!state && state.current === reversionary;
+                    if (is === was) return;
+                    was = is;
+                    wteCloseEisSoftkeys(binder.menuSystem);
+                    if (is) pub.pub('eis_page_select', 0, false, false);    // 0 = EISPageTypes.Engine; not synced to the MFD
+                } catch (e) {}
+            });
+            pfdReversionaryEisInstalled = true;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    try {
+        window.__WTG1000_PFD_REV_EIS__ = { install: installPfdReversionaryEis, closeSoftkeys: wteCloseEisSoftkeys };
+    } catch (e) {}
+
     let hasInstalledPluginInstance = false;
 
     class WTG1000NxiEnhancementsPlugin extends BasePlugin {
@@ -17150,6 +17329,7 @@
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.menuSystem) {
                     installEasyUsabilityMenuHooks(this.binder.menuSystem);
                     patchAirframeFuelRemMenuPresets(this.binder.menuSystem);
+                    installPfdReversionaryEis(this.binder);
                     if (typeof onFailureEngineMenuSystemInitialized === 'function') {
                         onFailureEngineMenuSystemInitialized(this.binder.menuSystem);
                     }

@@ -26,6 +26,7 @@
                 if (shouldInstallG1000Enhancements && this.binder && this.binder.menuSystem) {
                     installEasyUsabilityMenuHooks(this.binder.menuSystem);
                     patchAirframeFuelRemMenuPresets(this.binder.menuSystem);
+                    installPfdReversionaryEis(this.binder);
                     if (typeof onFailureEngineMenuSystemInitialized === 'function') {
                         onFailureEngineMenuSystemInitialized(this.binder.menuSystem);
                     }

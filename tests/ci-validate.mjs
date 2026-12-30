@@ -344,6 +344,39 @@ test('baron_g58_msfs2024_eis_restoration_and_non_regression', () => {
   }), true);
   assert.ok(g58_2024.leanPage[0].xml.includes('TwinCylinder'));
   assert.ok(g58_2024.systemPage[0].xml.includes('L:WT1000_Fuel_GalRemaining'));
+  // System page text and layout per the G58 NXi manual (Figure 3-3)
+  {
+    const sx = g58_2024.systemPage[0].xml;
+    for (const t of ['<Center>System</Center>', '<Center>Oil</Center>', '<Center>\u00B0C</Center>', '<Center>PSI</Center>', '<Center>Fuel CALC</Center>',
+                     '<Left>GAL REM</Left>', '<Left>GAL Used</Left>', '<Center>Electrical</Center>', '<Center>ALT Load %</Center>', '<Center>Bus Volts</Center>']) {
+      assert.ok(sx.includes(t), 'Baron System page has ' + t);
+    }
+    assert.ok(!/Endur|Range NM|FFlow GPH/i.test(sx), 'Baron System page has no ENDUR / Range / FFLOW rows (not in the NXi figure)');
+  }
+  // Engine page titles per the G58 NXi manual (Figure 3-2)
+  {
+    const ap = h.wteApplyBaronEisTitle;
+    assert.equal(typeof ap, 'function');
+    const mk = (id, title, unit) => ({ id, title, unit, minimum: { getValueAsNumber: () => 0 }, maximum: { getValueAsNumber: () => 100 }, colorZones: [] });
+    const op = mk('Piston_OilPressGauge', 'OIL PRESS', ''); ap(op); assert.equal(op.title, 'Oil PRES');
+    const ot = mk('X', 'OIL TEMP', ''); ap(ot); assert.equal(ot.title, 'Oil TEMP');
+    const fq = mk('Piston_FuelGauge', 'FUEL QTY', 'GAL'); ap(fq); assert.equal(fq.title, 'Fuel QTY GAL'); assert.equal(fq.unit, '');
+    const al = mk('X', 'ALT LOAD', ''); ap(al); assert.equal(al.title, 'ALT Load');
+    assert.equal(al.maximum.getValueAsNumber(), 110);
+    assert.equal(al.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber()).join(','), 'green:0-100,yellow:100-110');
+    simvars['ELECTRICAL GENERATOR AMPS:1'] = 45; simvars['ELECTRICAL GENERATOR AMPS:2'] = 62;
+    assert.equal(al.value1.getValueAsNumber(), 45, 'L ALT Load = generator 1 amps (100 A rating)');
+    assert.equal(al.value2.getValueAsNumber(), 62, 'R ALT Load = generator 2 amps');
+    assert.ok(al.value1.__wteSmoothed && al.value2.__wteSmoothed, 'ALT Load pointers are smoothed');
+    { const realNow = Date.now; let now = realNow(); Date.now = () => now;
+      try { al.value1.getValueAsNumber(); simvars['ELECTRICAL GENERATOR AMPS:1'] = 0; now += 400;
+            const v = al.value1.getValueAsNumber(); assert.ok(v > 15 && v < 18, 'one tau after a step: ~63 % of the way (' + v + ')');
+            now += 1500; assert.ok(al.value1.getValueAsNumber() < 1, 'settled within ~2 s'); }
+      finally { Date.now = realNow; simvars['ELECTRICAL GENERATOR AMPS:1'] = 45; } }
+    delete simvars['ELECTRICAL GENERATOR AMPS:1']; delete simvars['ELECTRICAL GENERATOR AMPS:2'];
+    ap(al); assert.equal(al.title, 'ALT Load', 'idempotent');
+    const cht = mk('X', 'CHT', ''); ap(cht); assert.equal(cht.title, 'CHT', 'other gauges untouched');
+  }
 
   const fuelEvents = [];
   const fuelMenu = new MockSoftKeyMenu();
@@ -408,10 +441,46 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
   assert.equal(ff.configuration.colorZones[0].begin.getValueAsNumber(), 3);
   assert.equal(ff.configuration.colorZones[1].begin.getValueAsNumber(), 27.4);
   assert.equal(cht.configuration.graduationLength, undefined);
-  assert.equal(cht.configuration.cursorText1, '2');
-  assert.equal(oilp.configuration.title, 'OIL PRES');
-  assert.equal(alt.__wteG36Done, undefined, 'ALT LOAD untouched');
-  assert.equal(alt.configuration.colorZones.length, 1);
+  assert.equal(cht.configuration.cursorText1, '1');
+  assert.equal(oilp.configuration.title, 'Oil PRES');
+  // NXi-manual title case
+  assert.equal(alt.configuration.title, 'ALT Load');
+  assert.equal(volts.configuration.title, 'Bus Volts');
+  assert.equal(fuel.configuration.title, 'Fuel QTY GAL');
+  assert.equal(fuel.configuration.unit, '', 'GAL is in the title, not repeated as the unit');
+  {
+    const L = num(11), R = num(22);
+    const fq = { gaugeType: 'DoubleHorizontal', configuration: { id: 'Piston_FuelGauge', title: 'FUEL QTY', unit: 'GAL', cursorText1: 'R', cursorText2: 'L', value1: R, value2: L, minimum: num(0), maximum: num(40), style: {} } };
+    h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: { enginePage: [fq] } } });
+    assert.equal(fq.configuration.cursorText1, 'L', 'L pointer on top (Garmin)');
+    assert.equal(fq.configuration.value1, L);
+    assert.equal(fq.configuration.value2, R);
+    h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: { enginePage: [fq] } } });
+    assert.equal(fq.configuration.value1, L, 'swap is idempotent');
+  }
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { title: 'OIL TEMP', unit: '' } }), 'oiltemp');
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { id: 'Piston_OilTempGauge', title: 'x' } }), 'oiltemp');
+  assert.equal(h.wteG36GaugeRole({ gaugeType: 'Horizontal', configuration: { title: 'Oil Temp', unit: '' } }), 'oiltemp', 'role match ignores case (idempotent)');
+  // ALT LOAD / BUS VOLTS: values wrapped in a display lag (pointers eased, zones untouched)
+  assert.equal(alt.configuration.maximum.getValueAsNumber(), 110, 'ALT LOAD bar ends at 110 %');
+  assert.equal(alt.configuration.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber()).join(','), 'green:0-100,yellow:100-110');
+  assert.equal(alt.configuration.value1.__wteSmoothed, true, 'ALT LOAD 1 smoothed');
+  assert.equal(alt.configuration.value2.__wteSmoothed, true, 'ALT LOAD 2 smoothed');
+  assert.equal(volts.configuration.value1.__wteSmoothed, true, 'BUS VOLTS 1 smoothed');
+  assert.equal(alt.configuration.value1.getValueAsNumber(), 20, 'first reading exact');
+  {
+    let x = 20;
+    const inner = { getValueAsNumber: () => x, getValueAsString: () => String(x) };
+    const tmp = { gaugeType: 'DoubleHorizontal', configuration: { id: 'Piston_AltLoad', title: 'ALT LOAD', unit: '', value1: inner, value2: inner, style: {} } };
+    h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: { enginePage: [tmp] } } });
+    const v = tmp.configuration.value1;
+    assert.equal(v.getValueAsNumber(), 20);
+    x = 80;                                   // instant step (alternator cut-in)
+    const after = v.getValueAsNumber();
+    assert.ok(after >= 20 && after < 80, 'step is eased, not instant (got ' + after + ')');
+    assert.equal(h.applyBonanzaG36EisFixes({ airframeOptions: { gaugeConfig: { enginePage: [tmp] } } }) !== undefined, true);
+    assert.equal(tmp.configuration.value1, v, 'not double-wrapped');
+  }
   const vz = volts.configuration.colorZones.map(z => z.color + ':' + z.begin.getValueAsNumber() + '-' + z.end.getValueAsNumber());
   assert.equal(vz.join(','), 'yellow:10-24,green:24-30,yellow:30-33', 'Garmin bus volts bands');
   assert.equal(volts.configuration.maximum.getValueAsNumber(), 33);
@@ -448,7 +517,10 @@ test('bonanza_g36_eis_engine_page_and_non_regression', () => {
       : [{ tag: el.tagName }]; } }
   }), true);
   assert.ok(parsedXml.LeanPage.includes('<Type>Cylinder</Type>') && parsedXml.LeanPage.includes('FFLOW GPH'));
-  assert.ok(parsedXml.SystemPage.includes('L:WT1000_Fuel_GalRemaining') && parsedXml.SystemPage.includes('ALT LOAD %'));
+  assert.ok(parsedXml.SystemPage.includes('L:WT1000_Fuel_GalRemaining') && parsedXml.SystemPage.includes('ALT Load %'));
+  assert.ok(parsedXml.SystemPage.includes('ELECTRICAL GENERATOR AMPS:1') && parsedXml.SystemPage.includes('ELECTRICAL GENERATOR AMPS:2'), 'ALT Load = alternator output');
+  assert.ok(parsedXml.SystemPage.includes('ELECTRICAL BUS VOLTAGE:2') && parsedXml.SystemPage.includes('ELECTRICAL BUS VOLTAGE:3'), 'Bus Volts = L/R alternator buses');
+  assert.ok(!parsedXml.SystemPage.includes('ELECTRICAL BUS AMPS'), 'no bus-load simvars');
   assert.equal(typeof g36Pages.systemPage[0].configuration.right.content.getValueAsString, 'function');
   assert.equal(h.wteG36FormatEndurance(74, 13.5), '5:28', 'Garmin graphic: 74.0 GAL / 13.5 GPH');
   assert.equal(h.wteG36FormatEndurance(10, 10), '1:00');
@@ -974,6 +1046,64 @@ test('out_of_range_loc_no_centered_needle_no_stale_ident_or_gs', () => {
   } finally {
     sandbox.document.querySelector = origQs;
   }
+});
+
+test('pfd_reversionary_lean_and_system_pages', () => {
+  // A second display: the PFD bundle, no MFD. Both aircraft get the Lean and System pages there too.
+  const pfdInst = {};
+  const page = { getElementsByTagName: (n) => [{ tagName: n }] };
+  const pfd = Object.assign({}, sandbox, {
+    g1000nximfd: undefined,
+    g1000nxipfd: { G1000AvionicsPlugin: sandbox.g1000nximfd.G1000AvionicsPlugin },
+    ScreenState: { OFF: 0, REVERSIONARY: 3, ON: 4 },
+    DOMParser: class { parseFromString() { return page; } },
+    document: Object.assign({}, sandbox.document, { querySelector: (s) => (s === 'wtg1000-pfd' ? pfdInst : null) })
+  });
+  for (const k of Object.keys(pfd)) if (k.startsWith('__')) delete pfd[k];    // markers left by the MFD's copy
+  pfd.window = pfd.globalThis = pfd.self = pfd;
+  vm.createContext(pfd);
+  vm.runInContext(bundleCode, pfd, { filename: 'wtg1000-nxi-enhancements.js' });
+  const fresh = () => {
+    pfdInst.airframeOptions = { gaugeConfig: { enginePage: [{}] } };
+    pfdInst.gaugeFactory = { _parseConfig: (el) => [{ tag: el.tagName }] };
+    return pfdInst.airframeOptions.gaugeConfig;
+  };
+  const saved = [simvars['TITLE'], simvars['ATC MODEL'], simvars['NUMBER OF ENGINES']];
+  Object.assign(simvars, { 'TITLE': 'Beechcraft Bonanza G36 Asobo', 'ATC MODEL': 'TT:ATCCOM.AC_MODEL_BE36.0.text', 'NUMBER OF ENGINES': 1 });
+  let gc = fresh();
+  assert.equal(pfd.__WTG1000_G36_HELPER__.ensureBonanzaG36EisLeanAndSystemPages(), true, 'G36 PFD');
+  assert.ok(gc.leanPage && gc.systemPage);
+  Object.assign(simvars, { 'TITLE': 'Beech Baron G58 Asobo', 'ATC MODEL': 'TT:ATCCOM.AC_MODEL_BE58.0.text', 'NUMBER OF ENGINES': 2 });
+  gc = fresh();
+  assert.equal(pfd.__WTG1000_EIS_HELPER__.ensureBaronG58EisLeanAndSystemPages(), true, 'G58 PFD');
+  assert.ok(gc.leanPage && gc.systemPage);
+  [simvars['TITLE'], simvars['ATC MODEL'], simvars['NUMBER OF ENGINES']] = saved;
+
+  // Softkeys and page agree when reversionary mode starts and ends.
+  const menus = {}, stack = [], sent = [];
+  for (const n of ['root', 'xpdr', 'engine-menu', 'lean-menu', 'system-menu', 'fuel-rem-menu']) menus[n] = { n };
+  const menuSystem = {
+    getMenu: (n) => menus[n], pushMenu: (n) => stack.push(menus[n]), clear: () => { stack.length = 0; },
+    get currentMenu() { return stack[stack.length - 1]; }
+  };
+  let onState = null;
+  const bus = {
+    getPublisher: () => ({ pub: (...a) => sent.push(a) }),
+    getSubscriber: () => ({ on: (t) => ({ handle: (f) => { if (t === 'vc_screen_state') onState = f; } }) })
+  };
+  menuSystem.pushMenu('root');
+  assert.equal(pfd.__WTG1000_PFD_REV_EIS__.install({ bus, menuSystem }), true);
+  onState({ current: 4 });
+  assert.equal(sent.length, 0, 'normal mode: nothing sent');
+  onState({ current: 3 }); onState({ current: 3 });
+  assert.deepEqual(sent, [['eis_page_select', 0, false, false]], 'Engine page once, on this display only');
+  menuSystem.pushMenu('lean-menu');
+  onState({ current: 4 });
+  assert.equal(menuSystem.currentMenu, menus.root, 'engine softkeys closed on leaving');
+  menuSystem.pushMenu('xpdr');
+  onState({ current: 3 });
+  assert.equal(menuSystem.currentMenu, menus.xpdr, 'other softkeys left alone');
+  assert.equal(sandbox.__WTG1000_PFD_REV_EIS__.install({ bus, menuSystem }), false, 'not on the MFD');
 });
 
 test('instructor_station_bitmask_parity_and_failures_only_scope', () => {
