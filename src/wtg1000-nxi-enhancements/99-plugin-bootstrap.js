@@ -62,6 +62,7 @@
                 applyBaronG58TwinDials();
                 ensureBonanzaG36EisLeanAndSystemPages();
                 applyBonanzaG36EisFixes();
+                try { installG36G58DisplayPower(); } catch (e) {}
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {

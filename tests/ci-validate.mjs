@@ -976,6 +976,37 @@ test('out_of_range_loc_no_centered_needle_no_stale_ident_or_gs', () => {
   }
 });
 
+test('g36_g58_display_power', () => {
+  // G36 / G58 display power: PFD from its own circuit, MFD from the avionics master; panel.xml rule wins
+  const dp = sandbox.__WTG1000_DISPLAY_POWER__;
+  assert.ok(dp, '__WTG1000_DISPLAY_POWER__ must be exposed');
+  const set = (pfd, mfd, av, fallback) => {
+    simvars["CIRCUIT ON:'PFD'_n"] = pfd; simvars["CIRCUIT ON:'MFD'_n"] = mfd;
+    simvars["CIRCUIT ON:'Avionics'_n"] = av; simvars['CIRCUIT AVIONICS ON'] = fallback;
+  };
+  const pfdEl = {}, mfdEl = {};
+  assert.equal(dp.apply(pfdEl, 'pfd'), true);
+  assert.equal(dp.apply(mfdEl, 'mfd'), true);
+  set(1, 1, 0, 0);                                   // batteries on, avionics master off
+  assert.equal(pfdEl.electricalLogic.getValue(), 1, 'PFD on with the battery');
+  assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD off without the avionics master');
+  set(1, 1, 1, 0);                                   // Baron: "Avionics" circuit live with the battery alone
+  assert.equal(mfdEl.electricalLogic.getValue(), 0, 'MFD follows the avionics master, not the Avionics circuit');
+  set(1, 1, 1, 1);                                   // avionics master on
+  assert.equal(mfdEl.electricalLogic.getValue(), 1, 'MFD on with the avionics master');
+  set(0, 1, 1, 1);                                   // PFD circuit lost (breaker/bus)
+  assert.equal(pfdEl.electricalLogic.getValue(), 0, 'PFD follows its own circuit');
+  set(0, 0, 0, 1);                                   // aircraft without these circuit names
+  assert.equal(pfdEl.electricalLogic.getValue(), 1, 'unknown names: stock fallback');
+  assert.equal(mfdEl.electricalLogic.getValue(), 1, 'unknown names: stock fallback (MFD)');
+  set(0, 0, 0, 0);
+  assert.equal(pfdEl.electricalLogic.getValue(), 0, 'all off');
+  const keep = { getValue: () => 1 }, panelEl = { electricalLogic: keep };
+  assert.equal(dp.apply(panelEl, 'pfd'), false, 'panel.xml rule present: untouched');
+  assert.equal(panelEl.electricalLogic, keep);
+  assert.equal(dp.apply(pfdEl, 'pfd'), true, 're-apply is idempotent');
+});
+
 test('instructor_station_bitmask_parity_and_failures_only_scope', () => {
   const failEngineSrc = fs.readFileSync(path.join(repoRoot, 'src/wtg1000-nxi-enhancements/07-avionics-failure-engine.js'), 'utf8');
   const stationHtml = fs.readFileSync(path.join(repoRoot, 'instructor-station/webui/index.html'), 'utf8');
