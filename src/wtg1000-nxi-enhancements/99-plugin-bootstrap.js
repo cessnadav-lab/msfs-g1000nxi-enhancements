@@ -62,6 +62,8 @@
                 applyBaronG58TwinDials();
                 ensureBonanzaG36EisLeanAndSystemPages();
                 applyBonanzaG36EisFixes();
+                applyG36G58CasFixes();
+                applyG36G58GearHorn();
                 applyCarenadoCT182TVSpeedDefaults();
                 applyCarenadoCT182TEisFixes();
                 if (binder && binder.fms) {
